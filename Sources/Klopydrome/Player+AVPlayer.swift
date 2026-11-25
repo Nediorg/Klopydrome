@@ -27,6 +27,7 @@ extension Player {
         ) { [weak self] notification in
             Task { @MainActor [weak self] in
                 guard let self,
+                      self.engineKind == .avPlayer,
                       let finishedItem = notification.object as? AVPlayerItem,
                       finishedItem == self.avPlayer?.currentItem else { return }
                 self.onTrackEnded?()
@@ -35,7 +36,7 @@ extension Player {
 
         statusObserver = player.observe(\.status, options: [.new]) { [weak self] observedPlayer, _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.engineKind == .avPlayer else { return }
                 if observedPlayer.status == .failed {
                     self.handleFailure(observedPlayer.error ?? observedPlayer.currentItem?.error)
                 }
@@ -58,6 +59,7 @@ extension Player {
     }
 
     func playURL(_ url: URL) {
+        cancelCrossfade()
         currentSourceURL = url
         engineKind = .avPlayer
         mpvStreamOffset = 0
@@ -78,7 +80,7 @@ extension Player {
         itemStatusObserver?.invalidate()
         itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.engineKind == .avPlayer else { return }
                 if item.status == .readyToPlay {
                     self.isLoading = false
                     self.isBuffering = false

@@ -93,13 +93,17 @@ extension AppState {
     }
 
     func switchToProfile(_ profile: ServerProfile) async {
+        guard !isSwitchingServer else { return }
         guard activeProfileID != profile.id || client == nil else { return }
         isSwitchingServer = true
         defer { isSwitchingServer = false }
 
+        advanceSessionEpoch()
         teardownActiveSession()
         activeProfileID = profile.id
         persistProfiles()
+        loadFollowedPlaylists()
+        lyrics.configureStorageScope(profile.storageKey)
 
         guard let password = passwordForProfile(profile) else {
             serverConfig.url = profile.url
@@ -154,6 +158,10 @@ extension AppState {
         lyricsTask = nil
         scrobbleTask?.cancel()
         scrobbleTask = nil
+        queueSaveTask?.cancel()
+        queueSaveTask = nil
+        queueRestoreTask?.cancel()
+        queueRestoreTask = nil
         stopScanStatusPolling()
 
         for token in downloadCancellationTokens.values {
@@ -188,8 +196,10 @@ extension AppState {
 
         library = LibraryCache()
         playlistLoadStates = [:]
-        recentPlaylistIDs = []
         availableGenres = []
+        isLoadingFollowedPlaylists = true
+        followedPlaylistIDs = []
+        isLoadingFollowedPlaylists = false
         withMutation(keyPath: \.starOverrides) { starOverrides = [:] }
         withMutation(keyPath: \.ratingOverrides) { ratingOverrides = [:] }
 
@@ -226,6 +236,10 @@ extension AppState {
     func deleteProfile(_ profile: ServerProfile) {
         KeychainStore.delete(account: profile.keychainAccount)
         serverProfiles.removeAll { $0.id == profile.id }
+        let usernameStillUsed = serverProfiles.contains { $0.username == profile.username }
+        if !usernameStillUsed {
+            KeychainStore.delete(account: profile.username)
+        }
         persistProfiles()
 
         if activeProfileID == profile.id {

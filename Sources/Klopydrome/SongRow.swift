@@ -15,10 +15,10 @@ struct SongRow: View {
     var isSelected = false
     var resolveSelection: (() -> [SubsonicSong])?
     var onSelect: (() -> Void)?
+    var listVersion: Int = 0
 
     @Environment(AppState.self) private var app
     @State private var hovering = false
-    @State private var isInside = false
 
     private var isCurrent: Bool { isCurrentOverride ?? (app.player.currentSong?.id == song.id) }
     private var fgPrimary: Color { isCurrent ? AMColor.accent : .primary }
@@ -29,14 +29,15 @@ struct SongRow: View {
     private var isNarrow: Bool { !showAlbum && !showsArtist }
     private var rowCornerRadius: CGFloat { isNarrow ? 4 : 6 }
 
-    private var actionTargets: [SubsonicSong] {
+    private func resolveActionTargets() -> [SubsonicSong] {
         guard isSelected, let resolve = resolveSelection else { return [song] }
         let resolved = resolve()
         return resolved.count > 1 ? resolved : [song]
     }
 
-    private var dragPayload: TrackDragPayload {
-        if actionTargets.count == 1 {
+    private func makeDragPayload() -> TrackDragPayload {
+        let targets = resolveActionTargets()
+        if targets.count == 1 {
             let info = app.exportInfo(for: song)
             if let playlist, let playlistIndex {
                 return .playlistTrack(
@@ -48,7 +49,7 @@ struct SongRow: View {
             }
             return .song(song.id, exportInfo: info)
         }
-        return .songs(actionTargets.map(\.id))
+        return .songs(targets.map(\.id))
     }
 
     var body: some View {
@@ -88,7 +89,7 @@ struct SongRow: View {
                     song: song,
                     playlist: playlist,
                     playlistIndex: playlistIndex,
-                    selection: actionTargets,
+                    selection: resolveActionTargets(),
                     onPlay: onPlay.map { play in { play(index ?? 0) } }
                 )
             }
@@ -97,40 +98,24 @@ struct SongRow: View {
         .contentShape(Rectangle())
         .trackDraggable(
             label: {
-                actionTargets.count > 1
-                    ? "\(actionTargets.count) \(Pluralized.song(actionTargets.count))"
+                let targets = resolveActionTargets()
+                return targets.count > 1
+                    ? "\(targets.count) \(Pluralized.song(targets.count))"
                     : song.displayTitle
             },
-            payload: { dragPayload }
+            payload: { makeDragPayload() }
         )
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(song.displayTitle), \(song.artist ?? "")")
         .accessibilityValue(isCurrentPlaying ? "Playing".localized : "")
         .opacity(isPlayableLocally ? 1.0 : 0.45)
         .onHover { inside in
-            isInside = inside
-            if inside {
-                if !ScrollGate.shared.isScrolling {
-                    hovering = true
-                }
-            } else {
-                if hovering {
-                    hovering = false
-                }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: ScrollGate.scrollDidStart)) { _ in
-            if hovering {
-                hovering = false
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: ScrollGate.scrollDidEnd)) { _ in
-            if isInside && !hovering {
-                hovering = true
+            let next = inside && !ScrollGate.shared.isScrolling
+            if hovering != next {
+                hovering = next
             }
         }
         .onDisappear {
-            isInside = false
             hovering = false
         }
         .animation(.snappy(duration: 0.12), value: isSelected)
@@ -244,7 +229,7 @@ struct SongRow: View {
             }
             SongEllipsisMenu(
                 song: song,
-                selection: actionTargets,
+                selection: [song],
                 resolveSelection: isSelected ? resolveSelection : nil,
                 foregroundStyle: .secondary,
                 app: app,
@@ -274,6 +259,7 @@ extension SongRow: Equatable {
             && lhs.isSelected == rhs.isSelected
             && lhs.playlist?.id == rhs.playlist?.id
             && lhs.playlistIndex == rhs.playlistIndex
+            && lhs.listVersion == rhs.listVersion
     }
 }
 

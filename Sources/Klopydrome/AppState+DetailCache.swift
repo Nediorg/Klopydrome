@@ -14,30 +14,35 @@ extension AppState {
         "detail_artist_\(artistID)"
     }
 
-    private func readCachedMetadata<T: Decodable>(key: String) async -> T? {
+    private func readCachedMetadata<T: Decodable & Sendable>(key: String) async -> T? {
         guard let cache,
               let data = await cache.readData(for: .metadata, key: key) else {
             return nil
         }
-        return try? JSONDecoder().decode(T.self, from: data)
+        return await Task.detached(priority: .utility) {
+            autoreleasepool { try? JSONDecoder().decode(T.self, from: data) }
+        }.value
     }
 
-    private func writeCachedMetadata<T: Encodable>(_ value: T, key: String) async {
-        guard let cache,
-              let data = try? JSONEncoder().encode(value) else {
-            return
-        }
+    private func writeCachedMetadata<T: Encodable & Sendable>(_ value: T, key: String) async {
+        guard let cache else { return }
+        let data: Data? = await Task.detached(priority: .utility) {
+            autoreleasepool { try? JSONEncoder().encode(value) }
+        }.value
+        guard let data else { return }
         _ = try? await cache.write(data: data, to: .metadata, key: key)
     }
 
     func cachedAlbumDetail(for albumID: String) async -> AlbumDetail? {
         if let memory = library.albumDetails[albumID] {
+            library.recordAlbumDetailAccess(albumID)
             return memory
         }
         guard let detail: AlbumDetail = await readCachedMetadata(key: Self.albumDetailMetadataKey(for: albumID)) else {
             return nil
         }
         library.albumDetails[albumID] = detail
+        library.recordAlbumDetailAccess(albumID)
         return detail
     }
 
@@ -57,6 +62,7 @@ extension AppState {
 
     func cachedArtistDetail(for artistID: String) async -> ArtistDetail? {
         if let memory = library.artistDetails[artistID] {
+            library.recordArtistDetailAccess(artistID)
             return memory
         }
         guard let detail: ArtistDetail = await readCachedMetadata(
@@ -65,6 +71,7 @@ extension AppState {
             return nil
         }
         library.artistDetails[artistID] = detail
+        library.recordArtistDetailAccess(artistID)
         return detail
     }
 

@@ -1,24 +1,84 @@
+import AppKit
+import NavidromeClient
+import Observation
 import SwiftUI
+
+@MainActor
+@Observable
+final class MotionPreferenceMonitor {
+    static let shared = MotionPreferenceMonitor()
+
+    private(set) var motionEnabled: Bool
+
+    private init() {
+        motionEnabled = Motion.enabled
+        NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refresh()
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refresh()
+            }
+        }
+    }
+
+    private func refresh() {
+        let updated = Motion.enabled
+        if motionEnabled != updated {
+            motionEnabled = updated
+        }
+    }
+}
 
 struct Shimmer: ViewModifier {
     let enabled: Bool
     @State private var phase: CGFloat = -1
 
+    private var shouldAnimate: Bool {
+        enabled && MotionPreferenceMonitor.shared.motionEnabled
+    }
+
     func body(content: Content) -> some View {
         content
             .overlay {
-                if enabled && Motion.enabled {
+                if shouldAnimate {
                     ShimmerBand(phase: phase)
                         .allowsHitTesting(false)
                 }
             }
             .clipped()
             .onAppear {
-                guard enabled, Motion.enabled else { return }
-                withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
-                    phase = 1
-                }
+                updateAnimation(active: shouldAnimate)
             }
+            .onDisappear {
+                phase = -1
+            }
+            .onChange(of: shouldAnimate) { _, active in
+                updateAnimation(active: active)
+            }
+    }
+
+    private func updateAnimation(active: Bool) {
+        if active {
+            phase = -1
+            withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
+                phase = 1
+            }
+        } else {
+            withAnimation(.linear(duration: 0)) {
+                phase = -1
+            }
+        }
     }
 }
 

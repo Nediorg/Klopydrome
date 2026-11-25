@@ -73,6 +73,8 @@ final class MPVPlaybackEngine {
     var currentTimeValue: Double = 0
     private var hasRetainedWakeupPump = false
 
+    private var isDestroyed = false
+
     deinit {
         if let url = streamRecordURL {
             try? FileManager.default.removeItem(at: url)
@@ -88,6 +90,7 @@ final class MPVPlaybackEngine {
     }
 
     func destroyAsync() {
+        isDestroyed = true
         guard let handle = mpv else { return }
         mpv = nil
         mpv_set_wakeup_callback(handle, nil, nil)
@@ -109,14 +112,14 @@ final class MPVPlaybackEngine {
     }
 
     private func ensureMpv() throws {
+        guard !isDestroyed else { throw CancellationError() }
         guard mpv == nil else { return }
         guard let handle = mpv_create() else {
             throw NSError(domain: "MPVPlaybackEngine", code: -1,
                           userInfo: [NSLocalizedDescriptionKey: "Failed to create mpv context"])
         }
         mpv = handle
-        pump.mpv = handle
-        pump.engine = self
+        pump.configure(mpv: handle, engine: self)
         mpv_set_option_string(mpv, "vo", "null")
         mpv_set_option_string(mpv, "ao", "coreaudio")
         mpv_set_option_string(mpv, "audio-format", "float")
@@ -135,10 +138,10 @@ final class MPVPlaybackEngine {
         mpv_set_option_string(mpv, "pause", "yes")
         configureNetworkOptions(handle)
 
-        mpv_observe_property(mpv, 0, "time-pos", MPV_FORMAT_DOUBLE)
-        mpv_observe_property(mpv, 0, "duration", MPV_FORMAT_DOUBLE)
-        mpv_observe_property(mpv, 0, "seekable", MPV_FORMAT_FLAG)
-        mpv_observe_property(mpv, 0, "paused-for-cache", MPV_FORMAT_FLAG)
+        mpv_observe_property(mpv, EventPump.ObservedProperty.timePos.rawValue, "time-pos", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(mpv, EventPump.ObservedProperty.duration.rawValue, "duration", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(mpv, EventPump.ObservedProperty.seekable.rawValue, "seekable", MPV_FORMAT_FLAG)
+        mpv_observe_property(mpv, EventPump.ObservedProperty.pausedForCache.rawValue, "paused-for-cache", MPV_FORMAT_FLAG)
         let pumpPtr = Unmanaged.passRetained(pump).toOpaque()
         hasRetainedWakeupPump = true
         mpv_set_wakeup_callback(mpv, MPVPlaybackEngine.wakeup, pumpPtr)
@@ -161,7 +164,7 @@ final class MPVPlaybackEngine {
     private static let wakeup: @convention(c) (UnsafeMutableRawPointer?) -> Void = { ctx in
         guard let ctx else { return }
         let pump = Unmanaged<EventPump>.fromOpaque(ctx).takeUnretainedValue()
-        pump.queue.async { pump.readEvents() }
+        pump.scheduleDrain()
     }
 
     func load(url: URL, streamRecordURL: URL? = nil, replayGain: SubsonicReplayGain? = nil) async throws {

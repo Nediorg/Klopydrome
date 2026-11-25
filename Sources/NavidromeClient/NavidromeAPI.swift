@@ -58,6 +58,8 @@ public final class NavidromeAPI {
 
     private let lock = NSLock()
     private var _token: String?
+    private var _tokenGeneration: UInt64 = 0
+    private var _loginTask: Task<String, Error>?
     private var _onHealthEvent: (@Sendable (TransportHealthEvent) -> Void)?
     private var _isCircuitOpen: (@Sendable () -> Bool)?
 
@@ -93,7 +95,13 @@ public final class NavidromeAPI {
         }
     }
 
-    public init(baseURL: URL, username: String, password: String, session: URLSession? = nil) {
+    public init(
+        baseURL: URL,
+        username: String,
+        password: String,
+        session: URLSession? = nil,
+        userAgent: String = "Klopydrome/1.16.1"
+    ) {
         self.baseURL = baseURL
         self.username = username
         self.password = password
@@ -105,17 +113,38 @@ public final class NavidromeAPI {
             configuration.waitsForConnectivity = false
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
             configuration.urlCache = nil
-            configuration.httpAdditionalHeaders = ["User-Agent": "Klopydrome/1.16.1"]
+            configuration.httpAdditionalHeaders = ["User-Agent": userAgent]
             self.session = URLSession(configuration: configuration)
         }
     }
 
-    // MARK: - Auth
-
     public func login() async throws {
         if token != nil { return }
         if isCircuitOpen?() == true { throw NavidromeAPIError.offline }
+        let task = acquireLoginTask()
+        _ = try await task.value
+    }
 
+    private func acquireLoginTask() -> Task<String, Error> {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = _loginTask { return existing }
+        let task = Task<String, Error> { [self] in
+            defer { self.clearLoginTask() }
+            return try await self.performLogin()
+        }
+        _loginTask = task
+        return task
+    }
+
+    private func clearLoginTask() {
+        lock.lock()
+        _loginTask = nil
+        lock.unlock()
+    }
+
+    private func performLogin() async throws -> String {
+        if let existing = token { return existing }
         var lastTransportError: Error?
         var sawAuthFailure = false
 
@@ -124,7 +153,7 @@ public final class NavidromeAPI {
             case .succeeded(let freshToken):
                 setToken(freshToken)
                 onHealthEvent?(.success)
-                return
+                return freshToken
             case .authRejected:
                 sawAuthFailure = true
             case .transportFailed(let error):
@@ -181,6 +210,32 @@ public final class NavidromeAPI {
     private func setToken(_ newToken: String?) {
         lock.lock()
         _token = newToken
+        _tokenGeneration &+= 1
+        lock.unlock()
+    }
+
+    private func tokenSnapshot() -> (token: String, generation: UInt64)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let current = _token else { return nil }
+        return (current, _tokenGeneration)
+    }
+
+    private func invalidateToken(ifMatching generation: UInt64) {
+        lock.lock()
+        if _tokenGeneration == generation {
+            _token = nil
+            _tokenGeneration &+= 1
+        }
+        lock.unlock()
+    }
+
+    private func rotateToken(_ rotated: String, expectedGeneration: UInt64) {
+        lock.lock()
+        if _tokenGeneration == expectedGeneration {
+            _token = rotated
+            _tokenGeneration &+= 1
+        }
         lock.unlock()
     }
 
@@ -189,11 +244,11 @@ public final class NavidromeAPI {
         guard kind != .cancelled else { return }
         onHealthEvent?(.failure(kind, message: error.localizedDescription))
     }
+}
 
-    // MARK: - Playlists
-
+extension NavidromeAPI {
     public func getPlaylist(id: String) async throws -> NdPlaylist {
-        try await request(path: "api/playlist/\(id)", method: "GET")
+        try await request(segments: ["api", "playlist", id], method: "GET")
     }
 
     public func updatePlaylist(id: String, name: String? = nil, comment: String? = nil,
@@ -206,7 +261,7 @@ public final class NavidromeAPI {
         guard let data = try? JSONSerialization.data(withJSONObject: body) else {
             throw NavidromeAPIError.invalidRequest
         }
-        _ = try await send(path: "api/playlist/\(id)", method: "PUT", body: data)
+        _ = try await send(segments: ["api", "playlist", id], method: "PUT", body: data)
     }
 
     @discardableResult
@@ -219,7 +274,7 @@ public final class NavidromeAPI {
         guard let data = try? JSONSerialization.data(withJSONObject: body) else {
             throw NavidromeAPIError.invalidRequest
         }
-        let (responseData, _) = try await send(path: "api/playlist", method: "POST", body: data)
+        let (responseData, _) = try await send(segments: ["api", "playlist"], method: "POST", body: data)
         return try JSONDecoder().decode(NdPlaylist.self, from: responseData)
     }
 
@@ -243,7 +298,7 @@ public final class NavidromeAPI {
         guard let data = try? JSONSerialization.data(withJSONObject: body) else {
             throw NavidromeAPIError.invalidRequest
         }
-        let (responseData, _) = try await send(path: "api/share", method: "POST", body: data)
+        let (responseData, _) = try await send(segments: ["api", "share"], method: "POST", body: data)
         return try JSONDecoder().decode(NdShare.self, from: responseData)
     }
 
@@ -254,29 +309,31 @@ public final class NavidromeAPI {
         guard let data = try? JSONSerialization.data(withJSONObject: body) else {
             throw NavidromeAPIError.invalidRequest
         }
-        _ = try await send(path: "api/playlist/\(playlistId)/tracks/\(oneBasedFrom)", method: "PUT", body: data)
+        _ = try await send(
+            segments: ["api", "playlist", playlistId, "tracks", "\(oneBasedFrom)"],
+            method: "PUT",
+            body: data
+        )
     }
 
-    // MARK: - Request plumbing
-
-    private func request<T: Decodable>(path: String, method: String) async throws -> T {
-        let (data, _) = try await send(path: path, method: method, body: nil)
+    private func request<T: Decodable>(segments: [String], method: String) async throws -> T {
+        let (data, _) = try await send(segments: segments, method: method, body: nil)
         return try JSONDecoder().decode(T.self, from: data)
     }
 
     private func send(
-        path: String,
+        segments: [String],
         method: String,
         body: Data?,
         isRetry: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
         if isCircuitOpen?() == true { throw NavidromeAPIError.offline }
         try await login()
-        guard let token else { throw NavidromeAPIError.unauthorized }
-        let url = baseURL.appendingPathComponent(path)
+        guard let snapshot = tokenSnapshot() else { throw NavidromeAPIError.unauthorized }
+        let url = buildURL(segments: segments)
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "X-ND-Authorization")
+        request.setValue("Bearer \(snapshot.token)", forHTTPHeaderField: "X-ND-Authorization")
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
@@ -287,12 +344,12 @@ public final class NavidromeAPI {
                 throw NavidromeAPIError.invalidResponse
             }
             if http.statusCode == 401 && !isRetry {
-                setToken(nil)
-                return try await send(path: path, method: method, body: body, isRetry: true)
+                invalidateToken(ifMatching: snapshot.generation)
+                return try await send(segments: segments, method: method, body: body, isRetry: true)
             }
             if let rotated = http.value(forHTTPHeaderField: "x-nd-authorization"),
                rotated.hasPrefix("Bearer ") {
-                setToken(String(rotated.dropFirst("Bearer ".count)))
+                rotateToken(String(rotated.dropFirst("Bearer ".count)), expectedGeneration: snapshot.generation)
             }
             guard (200..<300).contains(http.statusCode) else {
                 let serverMessage = Self.extractErrorMessage(from: data)
@@ -304,6 +361,22 @@ public final class NavidromeAPI {
             reportError(error)
             throw error
         }
+    }
+
+    private static let pathSegmentAllowed = CharacterSet.urlPathAllowed
+        .subtracting(CharacterSet(charactersIn: "/?#"))
+
+    private func buildURL(segments: [String]) -> URL {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            return segments.reduce(baseURL) { $0.appendingPathComponent($1) }
+        }
+        let encoded = segments.map {
+            $0.addingPercentEncoding(withAllowedCharacters: Self.pathSegmentAllowed) ?? $0
+        }
+        let existing = components.percentEncodedPath
+        let prefix = existing.hasSuffix("/") ? String(existing.dropLast()) : existing
+        components.percentEncodedPath = prefix + "/" + encoded.joined(separator: "/")
+        return components.url ?? segments.reduce(baseURL) { $0.appendingPathComponent($1) }
     }
 
     private static func extractErrorMessage(from data: Data) -> String? {

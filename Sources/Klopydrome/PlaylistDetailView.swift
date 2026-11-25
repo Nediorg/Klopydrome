@@ -17,6 +17,11 @@ struct PlaylistDetailView: View {
     @State private var commentHovered = false
     @State var sortOption: PlaylistTrackSort = .playlistOrder
     @State var sortAscending: Bool = true
+    @State var cachedFilteredIndexedRows: [(playlistIndex: Int, song: SubsonicSong)] = []
+    @State var cachedFilteredRows: [SubsonicSong] = []
+    @State var cachedIdentifiedSongs: [PlaylistIndexedSong] = []
+    @State var cachedFeaturedArtists: [PlaylistFeaturedArtist] = []
+    @State var listVersion = 0
     private let pageSize = 100
 
     private struct ScrollOffsetKey: PreferenceKey {
@@ -31,8 +36,6 @@ struct PlaylistDetailView: View {
     var loading: Bool { state?.isLoading ?? true }
     var isSyncing: Bool { state?.isSyncing ?? false }
     var loadError: String? { state?.error }
-    var filteredRows: [SubsonicSong] { filteredIndexedRows.map(\.song) }
-    var displayedSongs: [SubsonicSong] { Array(filteredRows.prefix(displayedCount)) }
 
     private var topBar: some View {
         let barOpaque = isScrolled || isSearchExpanded || !filterText.isEmpty
@@ -40,7 +43,7 @@ struct PlaylistDetailView: View {
             title: isScrolled ? currentDetail.displayName : "",
             searchText: $filterText,
             isLoading: isScrolled && isSyncing,
-            filteredCount: filterText.isEmpty ? nil : filteredIndexedRows.count,
+            filteredCount: filterText.isEmpty ? nil : cachedFilteredIndexedRows.count,
             totalCount: filterText.isEmpty ? nil : rows.count,
             isSearchExpanded: $isSearchExpanded
         ) {
@@ -91,15 +94,15 @@ struct PlaylistDetailView: View {
                             .padding(.bottom, 16)
                     }
 
-                    if displayedSongs.isEmpty && loading {
+                    if cachedIdentifiedSongs.isEmpty && loading {
                         SkeletonSongList(count: 10, showAlbum: true)
                             .padding(.leading, -22)
                             .padding(.trailing, 26)
-                    } else if displayedSongs.isEmpty, let loadError {
+                    } else if cachedIdentifiedSongs.isEmpty, let loadError {
                         DetailUnavailableView(message: loadError) {
                             app.loadPlaylistIfNeeded(currentDetail.summary, forceReload: true)
                         }
-                    } else if filteredRows.isEmpty && !filterText.isEmpty {
+                    } else if cachedFilteredRows.isEmpty && !filterText.isEmpty {
                         ContentUnavailableView(
                             "Nothing Found".localized,
                             systemImage: "magnifyingglass",
@@ -131,20 +134,23 @@ struct PlaylistDetailView: View {
                             .padding(.vertical, 32)
                         }
                     } else {
-                        ForEach(identifiedSongs) { item in
+                        let filtered = cachedFilteredRows
+                        let currentID = currentSongID
+                        ForEach(cachedIdentifiedSongs) { item in
                             SongRow(
                                 song: item.song,
                                 index: item.displayIndex,
                                 showAlbum: true,
-                                isCurrentOverride: currentSongID == item.song.id,
+                                isCurrentOverride: currentID == item.song.id,
                                 playlist: currentDetail.summary,
                                 playlistIndex: item.playlistIndex,
                                 onPlay: { rowIndex in
-                                    app.play(filteredRows, at: rowIndex, context: .playlist(playlist))
+                                    app.play(filtered, at: rowIndex, context: .playlist(playlist))
                                 },
                                 isSelected: selection.isSelected(item.song.id),
-                                resolveSelection: { selection.selectedSongs(from: filteredRows) },
-                                onSelect: { selection.toggle(item.song.id, allSongs: filteredRows) }
+                                resolveSelection: { selection.selectedSongs(from: filtered) },
+                                onSelect: { selection.toggle(item.song.id, allSongs: filtered) },
+                                listVersion: listVersion
                             )
                             .equatable()
                             .modifier(PlaylistRowReorderModifier(
@@ -169,14 +175,15 @@ struct PlaylistDetailView: View {
                                 .padding(.leading, -22)
                                 .padding(.trailing, 26)
                         }
-                        if displayedCount < filteredRows.count {
+                        if displayedCount < filtered.count {
                             Color.clear.frame(height: 80)
                                 .id("sentinel_\(displayedCount)")
                                 .onAppear {
-                                    displayedCount = min(displayedCount + pageSize, filteredRows.count)
+                                    displayedCount = min(displayedCount + pageSize, filtered.count)
+                                    rebuildIdentifiedSongs()
                                 }
                         }
-                        if filterText.isEmpty && featuredArtists.count >= 2 {
+                        if filterText.isEmpty && cachedFeaturedArtists.count >= 2 {
                             featuredArtistsSection
                         }
                     }
@@ -205,20 +212,30 @@ struct PlaylistDetailView: View {
             displayedCount = 0
             app.loadPlaylistIfNeeded(playlist)
             displayedCount = min(rows.count, pageSize)
+            rebuildDerivedRows(rebuildArtists: true)
         }
         .id(playlist.id)
         .onDisappear {
             app.cancelPlaylistTask(for: playlist.id)
         }
-        .onChange(of: rows.count) { _, count in
-            if displayedCount < pageSize, count > 0 {
-                displayedCount = min(count, pageSize)
-            } else if displayedCount > count {
-                displayedCount = count
+        .onChange(of: rows) { _, updated in
+            if displayedCount < pageSize, !updated.isEmpty {
+                displayedCount = min(updated.count, pageSize)
+            } else if displayedCount > updated.count {
+                displayedCount = updated.count
             }
+            rebuildDerivedRows(rebuildArtists: true)
+        }
+        .onChange(of: sortOption) { _, _ in
+            rebuildDerivedRows(rebuildArtists: false)
+        }
+        .onChange(of: sortAscending) { _, _ in
+            rebuildDerivedRows(rebuildArtists: false)
         }
         .onChange(of: filterText) { _, _ in
-            displayedCount = min(filteredRows.count, pageSize)
+            rebuildDerivedRows(rebuildArtists: false)
+            displayedCount = min(cachedFilteredRows.count, pageSize)
+            rebuildIdentifiedSongs()
         }
         .confirmationDialog(
             L10n.format("format.playlist.delete.confirmation", playlist.displayName),
@@ -273,16 +290,6 @@ extension PlaylistDetailView {
                 return lhs.playlistIndex < rhs.playlistIndex
             }
             return sortAscending ? (result == .orderedAscending) : (result == .orderedDescending)
-        }
-    }
-
-    var filteredIndexedRows: [(playlistIndex: Int, song: SubsonicSong)] {
-        guard !filterText.isEmpty else { return sortedIndexedRows }
-        let query = filterText.localizedLowercase
-        return sortedIndexedRows.filter {
-            $0.song.displayTitle.localizedLowercase.contains(query) ||
-            ($0.song.artist?.localizedLowercase.contains(query) ?? false) ||
-            ($0.song.album?.localizedLowercase.contains(query) ?? false)
         }
     }
 
@@ -383,11 +390,29 @@ extension PlaylistDetailView {
 // MARK: - Playlist Song List Section
 
 extension PlaylistDetailView {
-    private var identifiedSongs: [PlaylistIndexedSong] {
+    func rebuildDerivedRows(rebuildArtists: Bool) {
+        let filteredIndexed = computeFilteredIndexedRows()
+        cachedFilteredIndexedRows = filteredIndexed
+        cachedFilteredRows = filteredIndexed.map(\.song)
+        if displayedCount == 0 && !cachedFilteredRows.isEmpty {
+            displayedCount = min(cachedFilteredRows.count, pageSize)
+        } else if displayedCount > cachedFilteredRows.count {
+            displayedCount = cachedFilteredRows.count
+        }
+        listVersion &+= 1
+        rebuildIdentifiedSongs()
+        if rebuildArtists {
+            cachedFeaturedArtists = computeFeaturedArtists()
+        }
+    }
+
+    func rebuildIdentifiedSongs() {
         var counts: [String: Int] = [:]
         var result: [PlaylistIndexedSong] = []
+        let slice = cachedFilteredIndexedRows.prefix(displayedCount)
+        result.reserveCapacity(slice.count)
 
-        for (displayIdx, item) in filteredIndexedRows.prefix(displayedCount).enumerated() {
+        for (displayIdx, item) in slice.enumerated() {
             let occ = counts[item.song.id, default: 0]
             counts[item.song.id] = occ + 1
             let id = occ == 0 ? item.song.id : "\(item.song.id)_\(occ)"
@@ -399,7 +424,18 @@ extension PlaylistDetailView {
                 id: id
             ))
         }
-        return result
+        cachedIdentifiedSongs = result
+    }
+
+    private func computeFilteredIndexedRows() -> [(playlistIndex: Int, song: SubsonicSong)] {
+        let sorted = sortedIndexedRows
+        guard !filterText.isEmpty else { return sorted }
+        let query = filterText.localizedLowercase
+        return sorted.filter {
+            $0.song.displayTitle.localizedLowercase.contains(query) ||
+            ($0.song.artist?.localizedLowercase.contains(query) ?? false) ||
+            ($0.song.album?.localizedLowercase.contains(query) ?? false)
+        }
     }
 
     private var currentSongID: String? {

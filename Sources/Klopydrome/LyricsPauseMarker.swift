@@ -1,4 +1,5 @@
 import SwiftUI
+import NavidromeClient
 
 extension LyricsPauseMarker: Equatable {
     static func == (lhs: LyricsPauseMarker, rhs: LyricsPauseMarker) -> Bool {
@@ -125,7 +126,8 @@ struct LyricsPauseMarker: View {
     // MARK: - Depth-of-field
 
     private var markerBlur: CGFloat {
-        LyricsMotionGeometry.lineBlur(
+        guard abs(lineDistance) <= LyricsMotionGeometry.rippleReach else { return 0 }
+        return LyricsMotionGeometry.lineBlur(
             distance: lineDistance,
             isCurrent: isCurrent || index == activeLineIndex,
             isBrowsing: isBrowsing,
@@ -147,8 +149,8 @@ struct LyricsPauseMarker: View {
 
     @ViewBuilder
     private var markerContent: some View {
-        let isTimelineActive = isCurrent && isPlaying && countdownEnabled
-        if let renderClock, isTimelineActive {
+        let isTimelineActive = isCurrent && isPlaying && countdownEnabled && Motion.enabled
+        if let renderClock, isTimelineActive, renderClock.shouldAnimate {
             TimelineView(.animation(minimumInterval: 1 / 60)) { _ in
                 let current = renderClock.currentTime
                 let isActive = isCurrent || isWithinPauseWindow(current: current)
@@ -162,7 +164,7 @@ struct LyricsPauseMarker: View {
     }
 
     private var effectiveCurrentTime: Double {
-        if let renderClock {
+        if isCurrent, let renderClock {
             return renderClock.currentTime
         }
         if let pauseRange {

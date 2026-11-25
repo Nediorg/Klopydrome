@@ -226,9 +226,9 @@ struct GroupRecursiveView: View {
 
     private var childrenBlock: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(children.enumerated()), id: \.element.id) { index, child in
+            ForEach(0..<children.count, id: \.self) { index in
                 insertionSlot(at: index)
-                childRow(child)
+                childRow(children[index])
             }
             insertionSlot(at: children.count)
         }

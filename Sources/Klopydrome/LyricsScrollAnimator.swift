@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import NavidromeClient
 
 struct LyricsLineFrameKey: PreferenceKey {
     static let defaultValue: [Int: CGRect] = [:]
@@ -27,6 +28,10 @@ struct LyricsScrollAnimator: NSViewRepresentable {
         if coordinator !== context.coordinator {
             Task { @MainActor in coordinator = context.coordinator }
         }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.teardown()
     }
 
     final class Coordinator: NSObject {
@@ -62,11 +67,29 @@ struct LyricsScrollAnimator: NSViewRepresentable {
         }
 
         @objc private func handleLiveScrollStart(_ notification: Notification) {
+            stopDrivers()
             onUserScrollChange?(true)
         }
 
         @objc private func handleLiveScrollEnd(_ notification: Notification) {
             onUserScrollChange?(false)
+        }
+
+        func teardown() {
+            NotificationCenter.default.removeObserver(
+                self,
+                name: NSScrollView.willStartLiveScrollNotification,
+                object: nil
+            )
+            NotificationCenter.default.removeObserver(
+                self,
+                name: NSScrollView.didEndLiveScrollNotification,
+                object: nil
+            )
+            isObservingScroll = false
+            stopDrivers()
+            hostedView = nil
+            onUserScrollChange = nil
         }
 
         deinit {

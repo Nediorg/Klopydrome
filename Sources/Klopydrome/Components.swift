@@ -100,9 +100,11 @@ struct SongMetadataGrid: View {
     }
 
     var body: some View {
+        let items = rows
         LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
                   alignment: .leading, spacing: 16) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            ForEach(0..<items.count, id: \.self) { idx in
+                let row = items[idx]
                 if let value = row.value {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(row.label.localized)
@@ -298,19 +300,14 @@ struct SongEllipsisMenu: View {
         .accessibilityLabel("Song Actions".localized)
         .onHover { hovering in
             if !compact {
-                if hovering {
-                    if !ScrollGate.shared.isScrolling {
-                        isHovering = true
-                    }
-                } else if isHovering {
-                    isHovering = false
+                let next = hovering && !ScrollGate.shared.isScrolling
+                if isHovering != next {
+                    isHovering = next
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: ScrollGate.scrollDidStart)) { _ in
-            if isHovering {
-                isHovering = false
-            }
+        .onDisappear {
+            isHovering = false
         }
     }
 }

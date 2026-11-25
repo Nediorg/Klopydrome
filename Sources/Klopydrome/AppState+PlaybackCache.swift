@@ -65,8 +65,10 @@ extension AppState {
 
     func isCached(_ song: SubsonicSong) -> Bool {
         guard cache != nil else { return false }
-        if !cachedStreamKeysSeeded { Task { await seedCachedStreamKeys() } }
+        if !cachedStreamKeysSeeded { ensureCachedStreamKeysSeeded() }
         guard !cachedStreamKeys.isEmpty else { return false }
+        if cachedStreamStems.contains(song.id) { return true }
+        if Self.isLosslessStreamID(song.id) { return false }
         let primaryKey = CacheManager.streamKey(songId: song.id, suffix: downloadSuffix(for: song))
         if let name = cacheFileName(for: primaryKey), cachedStreamKeys.contains(name) {
             return true
@@ -78,6 +80,38 @@ extension AppState {
             }
         }
         return false
+    }
+
+    func rebuildCachedStreamStems() {
+        var stems: Set<String> = []
+        stems.reserveCapacity(cachedStreamKeys.count)
+        for key in cachedStreamKeys {
+            if let dot = key.lastIndex(of: "."), dot != key.startIndex {
+                stems.insert(String(key[..<dot]))
+            } else {
+                stems.insert(key)
+            }
+        }
+        cachedStreamStems = stems
+    }
+
+    private static func isLosslessStreamID(_ id: String) -> Bool {
+        guard !id.isEmpty else { return false }
+        var previousWasDot = false
+        for scalar in id.unicodeScalars {
+            let allowed = (scalar >= "0" && scalar <= "9")
+                || (scalar >= "A" && scalar <= "Z")
+                || (scalar >= "a" && scalar <= "z")
+                || scalar == "-" || scalar == "_" || scalar == "."
+            if !allowed { return false }
+            if scalar == "." {
+                if previousWasDot { return false }
+                previousWasDot = true
+            } else {
+                previousWasDot = false
+            }
+        }
+        return id.unicodeScalars.first != "." && id.unicodeScalars.last != "."
     }
 
     private func streamKey(for song: SubsonicSong) -> String {

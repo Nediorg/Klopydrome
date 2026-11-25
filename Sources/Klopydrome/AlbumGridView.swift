@@ -138,11 +138,6 @@ struct AlbumGridView: View {
                                         }
                                         .accessibilityAddTraits(.isButton)
                                 }
-                                if !allLoaded {
-                                    Color.clear.frame(height: 200)
-                                        .gridCellColumns(grid.columnCount)
-                                        .onAppear { Task { await loadMore() } }
-                                }
                             }
                             .padding(.horizontal, 24)
                             .padding(.vertical, 20)
@@ -207,9 +202,11 @@ struct AlbumGridView: View {
         if onlyFav { starredIDs = Set(base.filter { app.isStarred($0) }.map(\.id)) }
 
         reprocessTask?.cancel()
+        var snapshot: [SubsonicAlbum]? = base
         reprocessTask = Task.detached(priority: .userInitiated) {
-            guard !Task.isCancelled else { return }
-            let result = Self.compute(base, favoritesOnly: onlyFav, starredIDs: starredIDs,
+            guard !Task.isCancelled, let source = snapshot else { return }
+            snapshot = nil
+            let result = Self.compute(source, favoritesOnly: onlyFav, starredIDs: starredIDs,
                                       query: query, sort: sortKind)
             guard !Task.isCancelled else { return }
             await MainActor.run {

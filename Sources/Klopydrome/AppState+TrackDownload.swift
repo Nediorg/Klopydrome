@@ -15,10 +15,10 @@ extension AppState {
         guard panel.runModal() == .OK, let chosenURL = panel.url else { return }
 
         if let localURL, client == nil {
-            try? FileManager.default.removeItem(at: chosenURL)
-            if (try? FileManager.default.copyItem(at: localURL, to: chosenURL)) != nil {
-                let meta = AudioTagMetadata(song: song, coverArtData: coverArtData(for: song))
-                Task {
+            let meta = AudioTagMetadata(song: song, coverArtData: coverArtData(for: song))
+            Task.detached(priority: .userInitiated) {
+                try? FileManager.default.removeItem(at: chosenURL)
+                if (try? FileManager.default.copyItem(at: localURL, to: chosenURL)) != nil {
                     try? await AudioMetadataWriter.inject(meta, into: chosenURL)
                 }
             }
@@ -85,17 +85,17 @@ extension AppState {
         let temp = stagingDir.appendingPathComponent(UUID().uuidString).appendingPathExtension(downloadSuffix(for: song))
         do {
             downloadProgress[song.id] = 0.0
+            let minBytes = Int64(Self.minimumExpectedCacheBytes(for: song))
             try await TrackDownload.streamToFile(
                 url: url,
                 destination: temp,
+                minimumExpectedBytes: minBytes,
+                validateAudioFile: true,
                 isCancelled: { @Sendable in token.withLock { $0 } },
                 onProgress: { @Sendable [weak self] progress in
                     Task { @MainActor in self?.downloadProgress[song.id] = progress }
                 }
             )
-            guard AudioFileValidator.isValidAudioFile(at: temp) else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
             let meta = AudioTagMetadata(song: song, coverArtData: coverArtData(for: song))
             try? await AudioMetadataWriter.inject(meta, into: temp)
             try await cache.moveFile(from: temp, to: .streams, key: key)
@@ -105,7 +105,10 @@ extension AppState {
             if isExplicitDownload {
                 await persistOfflineSong(song)
                 prependDownloaded(song)
-                await syncProtectedCacheKeys()
+                let protectedKeys = Set(candidateSuffixes(for: song).map {
+                    CacheManager.streamKey(songId: song.id, suffix: $0)
+                })
+                await cache.addProtectedKeys(protectedKeys)
             }
             fetchAndCacheLyricsIfMissing(for: song)
         } catch {
@@ -136,8 +139,7 @@ extension AppState {
     }
 
     func register(downloading song: SubsonicSong) {
-        downloadingSongIDs.insert(song.id)
-        if !downloadingSongs.contains(where: { $0.id == song.id }) {
+        if downloadingSongIDs.insert(song.id).inserted {
             downloadingSongs.append(song)
         }
         if downloadProgress[song.id] == nil {
@@ -146,15 +148,14 @@ extension AppState {
     }
 
     func unregisterDownload(from songs: [SubsonicSong]) {
-        for song in songs {
-            let stillInOtherTask = activeDownloadTasks.contains { task in
-                task.songs.contains(where: { $0.id == song.id })
-            }
-            if !stillInOtherTask {
-                downloadingSongIDs.remove(song.id)
-                downloadingSongs.removeAll { $0.id == song.id }
-                downloadProgress.removeValue(forKey: song.id)
-            }
+        guard !songs.isEmpty else { return }
+        let remainingTaskSongIDs = Set(activeDownloadTasks.flatMap { $0.songs.map(\.id) })
+        let idsToRemove = Set(songs.map(\.id)).subtracting(remainingTaskSongIDs)
+        guard !idsToRemove.isEmpty else { return }
+        downloadingSongIDs.subtract(idsToRemove)
+        downloadingSongs.removeAll { idsToRemove.contains($0.id) }
+        for id in idsToRemove {
+            downloadProgress.removeValue(forKey: id)
         }
     }
 
@@ -264,6 +265,8 @@ enum TrackDownload {
     static func streamToFile(
         url: URL,
         destination: URL,
+        minimumExpectedBytes: Int64 = 4096,
+        validateAudioFile: Bool = false,
         isCancelled: @escaping @Sendable () -> Bool,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
@@ -295,8 +298,11 @@ enum TrackDownload {
             }
         }
         if isCancelled() { throw CancellationError() }
-        let minRequired = expected > 0 ? expected : 4096
+        let minRequired = expected > 0 ? expected : max(4096, minimumExpectedBytes)
         guard received >= minRequired else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        if validateAudioFile, !AudioFileValidator.isValidAudioFile(at: destination) {
             throw CocoaError(.fileReadCorruptFile)
         }
     }

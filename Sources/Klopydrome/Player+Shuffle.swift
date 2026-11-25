@@ -52,7 +52,11 @@ extension Player {
             queue = shuffleState.originalQueue
             currentIndex = index
         } else if !shuffleState.originalQueue.isEmpty {
-            queue = shuffleState.originalQueue
+            if let current = currentSong {
+                queue = [current] + shuffleState.originalQueue
+            } else {
+                queue = shuffleState.originalQueue
+            }
             currentIndex = 0
         }
         shuffleState.originalQueue = []

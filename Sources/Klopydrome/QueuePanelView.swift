@@ -38,8 +38,10 @@ struct QueuePanelView: View {
     @Environment(AppState.self) private var app
     @State private var selectedTab: Tab = .upNext
     @State private var confirmingClear = false
+    @State private var cachedHistory: [SubsonicSong] = []
 
     var body: some View {
+        let items = list
         VStack(spacing: 0) {
             Picker("Queue Tab".localized, selection: $selectedTab) {
                 Text("Playing Next".localized).tag(Tab.upNext)
@@ -61,7 +63,7 @@ struct QueuePanelView: View {
                     }
                 }
                 Spacer()
-                if !list.isEmpty {
+                if !items.isEmpty {
                     Button {
                         confirmingClear = true
                     } label: {
@@ -78,19 +80,19 @@ struct QueuePanelView: View {
 
             Divider()
 
-            if list.isEmpty {
+            if items.isEmpty {
                 emptyState
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(0..<list.count, id: \.self) { index in
-                            let song = list[index]
+                        ForEach(0..<items.count, id: \.self) { index in
+                            let song = items[index]
                             QueueTrackRow(
                                 song: song,
                                 isCurrent: selectedTab == .upNext ? (index == app.player.currentIndex) : isCurrent(song),
                                 canRemove: selectedTab == .upNext,
                                 onRemove: { app.removeFromQueue(at: index) },
-                                showDivider: index < list.count - 1,
+                                showDivider: index < items.count - 1,
                                 action: { select(song, at: index) }
                             )
                             .modifier(QueueRowDragDropModifier(
@@ -128,6 +130,12 @@ struct QueuePanelView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(maxHeight: .infinity)
+        .onAppear {
+            cachedHistory = app.player.history.reversed().uniqued()
+        }
+        .onChange(of: app.player.history) { _, updated in
+            cachedHistory = updated.reversed().uniqued()
+        }
         .confirmationDialog(
             selectedTab == .upNext ? "Clear Queue?".localized : "Clear History?".localized,
             isPresented: $confirmingClear,
@@ -141,8 +149,7 @@ struct QueuePanelView: View {
     private var list: [SubsonicSong] {
         switch selectedTab {
         case .upNext: return app.player.queue
-        case .history:
-            return app.player.history.reversed().uniqued()
+        case .history: return cachedHistory
         }
     }
 

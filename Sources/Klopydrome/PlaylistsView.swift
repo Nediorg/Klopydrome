@@ -31,11 +31,9 @@ struct PlaylistsView: View {
         return list
     }
 
-    private var displayedPlaylists: [PlaylistSummary] {
-        Array(filteredPlaylists.prefix(displayedPlaylistCount))
-    }
-
     var body: some View {
+        let filtered = filteredPlaylists
+        let visible = Array(filtered.prefix(displayedPlaylistCount))
         VStack(spacing: 0) {
             LibraryHeader(title: "All Playlists", searchText: $searchText) {
                 Picker("Show".localized, selection: $favoritesOnly) {
@@ -64,7 +62,7 @@ struct PlaylistsView: View {
                         }
                     }
                     .emptyStatePinnedToTop()
-                } else if filteredPlaylists.isEmpty {
+                } else if filtered.isEmpty {
                     ContentUnavailableView(
                         "Nothing Found".localized,
                         systemImage: "magnifyingglass",
@@ -76,7 +74,7 @@ struct PlaylistsView: View {
                         let grid = AdaptiveGridGeometry(availableWidth: geo.size.width - 48, minCard: minCard, gap: gap)
                         ScrollView {
                             LazyVGrid(columns: grid.columns, spacing: gap) {
-                                ForEach(displayedPlaylists) { playlist in
+                                ForEach(visible) { playlist in
                                     Button {
                                         app.openPlaylist(playlist)
                                     } label: {
@@ -93,13 +91,13 @@ struct PlaylistsView: View {
                                     }
                                     .buttonStyle(.plain)
                                 }
-                                if displayedPlaylistCount < filteredPlaylists.count {
+                                if displayedPlaylistCount < filtered.count {
                                     Color.clear.frame(height: 1)
                                         .gridCellColumns(grid.columnCount)
                                         .onAppear {
                                             displayedPlaylistCount = min(
                                                 displayedPlaylistCount + playlistPageSize,
-                                                filteredPlaylists.count
+                                                filtered.count
                                             )
                                         }
                                 }
@@ -187,7 +185,6 @@ struct PlaylistTile: View {
 
     @Environment(AppState.self) private var app
     @State private var hovering = false
-    @State private var isInside = false
     @State private var isDropTargeted = false
 
     private var canAcceptDrop: Bool {
@@ -243,29 +240,12 @@ struct PlaylistTile: View {
             }
         }
         .onHover { inside in
-            isInside = inside
-            if inside {
-                if !ScrollGate.shared.isScrolling {
-                    hovering = true
-                }
-            } else {
-                if hovering {
-                    hovering = false
-                }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: ScrollGate.scrollDidStart)) { _ in
-            if hovering {
-                hovering = false
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: ScrollGate.scrollDidEnd)) { _ in
-            if isInside && !hovering {
-                hovering = true
+            let next = inside && !ScrollGate.shared.isScrolling
+            if hovering != next {
+                hovering = next
             }
         }
         .onDisappear {
-            isInside = false
             hovering = false
         }
         .overlay {

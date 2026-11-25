@@ -122,6 +122,13 @@ final class CoverArtStore: @unchecked Sendable {
         memory.removeAllObjects()
     }
 
+    func exactCachedImage(coverArt: String?, size: Int) -> NSImage? {
+        guard let coverArt, !coverArt.isEmpty else { return nil }
+        let requested = effectiveCoverResolution.requestedSize(forDisplayPixels: size)
+        let key = "\(coverArt)-\(requested.map(String.init) ?? "orig")"
+        return memory.object(forKey: key as NSString)
+    }
+
     func cachedImage(coverArt: String?, size: Int) -> NSImage? {
         guard let coverArt, !coverArt.isEmpty else { return nil }
         let requested = effectiveCoverResolution.requestedSize(forDisplayPixels: size)
@@ -149,17 +156,13 @@ final class CoverArtStore: @unchecked Sendable {
             )
             return ImageBox(image: fallback)
         }
-        let result = await load(key: key) { [weak self] in
+        let storedSize = requested ?? 0
+        let result = await load(key: key, coverMetadata: (coverArt, storedSize)) { [weak self] in
             guard let self else { return .transient }
             return await self.resolveCover(coverArt: coverArt, size: requested)
         }
-        if let image = result.image {
+        if result.image != nil {
             coverLogger.debug("loaded coverArt=\(coverArt, privacy: .private) key=\(key, privacy: .private)")
-            let storedSize = requested ?? 0
-            lock.withLock {
-                _ = cachedSizes[coverArt, default: []].insert(storedSize)
-                imageKeys[ObjectIdentifier(image)] = (coverArt, storedSize)
-            }
         } else {
             coverLogger.debug("miss coverArt=\(coverArt, privacy: .private) key=\(key, privacy: .private)")
         }
@@ -191,7 +194,11 @@ final class CoverArtStore: @unchecked Sendable {
         case dead
     }
 
-    private func load(key: String, loader: @escaping @Sendable () async -> FetchOutcome) async -> ImageBox {
+    private func load(
+        key: String,
+        coverMetadata: (coverArt: String, size: Int)? = nil,
+        loader: @escaping @Sendable () async -> FetchOutcome
+    ) async -> ImageBox {
         let isFailed = lock.withLock { () -> Bool in
             guard let date = failedKeys[key] else { return false }
             if Date().timeIntervalSince(date) < Self.failedTTL { return true }
@@ -215,7 +222,12 @@ final class CoverArtStore: @unchecked Sendable {
             let taskID = UUID()
             let task = Task<FetchOutcome, Never> { [weak self] in
                 let outcome = await loader()
-                self?.retireIfCurrent(key: key, taskID: taskID, outcome: outcome)
+                self?.retireIfCurrent(
+                    key: key,
+                    taskID: taskID,
+                    coverMetadata: coverMetadata,
+                    outcome: outcome
+                )
                 return outcome
             }
             let holder = InflightTask(id: taskID, task)
@@ -241,7 +253,12 @@ final class CoverArtStore: @unchecked Sendable {
         return ImageBox(image: nil)
     }
 
-    private func retireIfCurrent(key: String, taskID: UUID, outcome: FetchOutcome) {
+    private func retireIfCurrent(
+        key: String,
+        taskID: UUID,
+        coverMetadata: (coverArt: String, size: Int)?,
+        outcome: FetchOutcome
+    ) {
         let isCurrent = lock.withLock { () -> Bool in
             guard inflight[key]?.id == taskID else { return false }
             inflight.removeValue(forKey: key)
@@ -250,6 +267,12 @@ final class CoverArtStore: @unchecked Sendable {
         guard isCurrent else { return }
         switch outcome {
         case .image(let image):
+            if let meta = coverMetadata {
+                lock.withLock {
+                    _ = cachedSizes[meta.coverArt, default: []].insert(meta.size)
+                    imageKeys[ObjectIdentifier(image)] = (meta.coverArt, meta.size)
+                }
+            }
             memory.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
         case .dead:
             lock.withLock {
@@ -259,11 +282,14 @@ final class CoverArtStore: @unchecked Sendable {
                 failedKeys.removeValue(forKey: oldest)
             }
         case .transient:
-            break // Never latch: offline/timeout/cancel must retry on the next lookup.
+            break
         }
     }
 
     private static func cost(of image: NSImage) -> Int {
+        if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+            return rep.pixelsWide * rep.pixelsHigh * 4
+        }
         let width = max(1, Int(image.size.width.rounded()))
         let height = max(1, Int(image.size.height.rounded()))
         return width * height * 4

@@ -190,9 +190,9 @@ struct SongInfoSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !lyricsLines.isEmpty {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(lyricsLines.enumerated()), id: \.offset) { _, line in
-                            Text(line)
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(0..<lyricsLines.count, id: \.self) { idx in
+                            Text(lyricsLines[idx])
                                 .font(.body)
                                 .textSelection(.enabled)
                         }

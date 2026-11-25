@@ -15,23 +15,28 @@ struct ArtistsView: View {
     @State private var loadError: String?
 
     var body: some View {
+        let currentIndexes = indexes
         Group {
             if let loadError {
                 LibraryUnavailableView(title: "Failed to load".localized,
                                        systemImage: "wifi.exclamationmark",
                                        message: loadError,
                                        retry: { Task { await load() } })
-            } else if loading && indexes.isEmpty {
+            } else if loading && currentIndexes.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if indexes.isEmpty {
+            } else if currentIndexes.isEmpty {
                 LibraryUnavailableView(title: "No Artists".localized,
                                        systemImage: "music.mic",
                                        message: "There are no artists in your library yet.".localized)
             } else {
+                let coverLookup = app.artistCoverArtLookup()
                 List {
-                    ForEach(indexes, id: \.name) { index in
+                    ForEach(currentIndexes, id: \.name) { index in
                         Section(index.name) {
                             ForEach(index.artist ?? []) { artist in
+                                let resolvedCover = artist.coverArt
+                                    ?? coverLookup.byID[artist.id]
+                                    ?? coverLookup.byName[artist.name.lowercased()]
                                 Button {
                                     app.openArtistInLibrary(artist)
                                 } label: {
@@ -39,7 +44,7 @@ struct ArtistsView: View {
                                         CircularArtistArt(
                                             name: artist.name,
                                             imageURL: artist.artistImageUrl,
-                                            coverArt: artist.coverArt ?? app.coverArtForArtist(artist)
+                                            coverArt: resolvedCover
                                         )
                                         Text(artist.name)
                                             .font(AMFont.rowTitle)
@@ -160,6 +165,7 @@ struct CircularArtistArt: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .onReceive(NotificationCenter.default.publisher(for: .foregroundRefreshRequested)) { _ in
+            guard displayImage == nil else { return }
             retryNonce += 1
         }
         .task(id: CoverArtRequest(art: imageURL, nonce: retryNonce)) {

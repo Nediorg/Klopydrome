@@ -31,7 +31,7 @@ struct MoreByArtist: View {
                         .padding(.vertical, 20)
                 } else if !albums.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 16) {
+                        LazyHStack(alignment: .top, spacing: 16) {
                             ForEach(albums) { album in
                                 Button {
                                     app.openAlbumInLibrary(album)

@@ -122,9 +122,12 @@ extension AppState {
         player.onTrackEnded = { [weak self] in
             guard let self else { return }
             self.discordSnoozeSongID = nil
-            if self.scrobblingEnabled, let ended = self.player.currentSong {
+            let skipScrobble = self.player.skipNextSubmissionScrobble
+            self.player.skipNextSubmissionScrobble = false
+            if !skipScrobble, self.scrobblingEnabled, let ended = self.player.currentSong {
                 let id = ended.id
-                Task { try? await self.client?.scrobble(id: id, submission: true) }
+                let capturedClient = self.client
+                Task { try? await capturedClient?.scrobble(id: id, submission: true) }
             }
             self.player.trackDidFinish()
         }
@@ -133,7 +136,8 @@ extension AppState {
             self.discordSnoozeSongID = nil
             if self.scrobblingEnabled {
                 let id = ended.id
-                Task { try? await self.client?.scrobble(id: id, submission: true) }
+                let capturedClient = self.client
+                Task { try? await capturedClient?.scrobble(id: id, submission: true) }
             }
             if let promoted = self.player.currentSong {
                 self.handleTrackPromoted(promoted)
@@ -325,30 +329,41 @@ extension AppState {
     func saveQueueToServer() {
         guard queuePersistenceEnabled, let client,
               !player.queue.isEmpty else { return }
-        Task {
-            let ids = player.queue.map(\.id)
+        let ids = player.queue.map(\.id)
+        let currentId = player.currentSong?.id
+        let position = player.currentTime * 1000.0
+        queueSaveTask?.cancel()
+        queueSaveTask = Task {
+            guard !Task.isCancelled else { return }
             try? await client.savePlayQueue(
                 songIds: ids,
-                currentId: player.currentSong?.id,
-                position: player.currentTime * 1000.0
+                currentId: currentId,
+                position: position
             )
         }
     }
 
     func restoreQueueFromServer() async {
         guard queuePersistenceEnabled, let client else { return }
-        guard let queue = try? await client.getPlayQueue(),
-              let entries = queue.entry, !entries.isEmpty else { return }
-        let restored = entries
-        let targetIndex: Int
-        if let current = queue.current, let index = restored.firstIndex(where: { $0.id == current }) {
-            targetIndex = index
-        } else {
-            targetIndex = 0
+        let epoch = activeSessionEpoch
+        queueRestoreTask?.cancel()
+        let task = Task { [weak self] in
+            guard let queue = try? await client.getPlayQueue(),
+                  !Task.isCancelled,
+                  let entries = queue.entry, !entries.isEmpty else { return }
+            let targetIndex: Int
+            if let current = queue.current, let index = entries.firstIndex(where: { $0.id == current }) {
+                targetIndex = index
+            } else {
+                targetIndex = 0
+            }
+            await MainActor.run {
+                guard let self, self.activeSessionEpoch == epoch, !Task.isCancelled else { return }
+                self.applyRestoredPlayQueue(entries: entries, targetIndex: targetIndex, positionMs: queue.position)
+            }
         }
-        await MainActor.run {
-            applyRestoredPlayQueue(entries: restored, targetIndex: targetIndex, positionMs: queue.position)
-        }
+        queueRestoreTask = task
+        await task.value
     }
 
     @MainActor

@@ -79,6 +79,8 @@ struct KaraokeLine: View {
         activeLineIndex: Int? = nil,
         scrollDirection: Int = 1,
         words: [SyncedWord]? = nil,
+        precomputedReserveText: String? = nil,
+        precomputedWordSync: Bool? = nil,
         maxLayoutWidth: CGFloat? = nil,
         fillLive: Bool = false,
         isBrowsing: Bool = false,
@@ -105,10 +107,16 @@ struct KaraokeLine: View {
         self.onTap = onTap
         let parsed = words ?? WordSyncParser.parse(text, lineStart: lineStart)
         self.displayWords = parsed
-        let markers = text.contains("<")
-        let reserve = markers ? parsed.map(\.text).joined() : text
-        self.reserveStr = reserve
-        self.wordSync = parsed.count > 1 && parsed.map(\.text).joined() == reserve
+        if let precomputedReserveText, let precomputedWordSync {
+            self.reserveStr = precomputedReserveText
+            self.wordSync = precomputedWordSync
+        } else {
+            let markers = text.contains("<")
+            let joined = parsed.map(\.text).joined()
+            let reserve = markers ? joined : text
+            self.reserveStr = reserve
+            self.wordSync = parsed.count > 1 && joined == reserve
+        }
     }
 
     static let maxLineScale: CGFloat = 1.15
@@ -182,7 +190,8 @@ struct KaraokeLine: View {
     // MARK: - Depth-of-field & Opacity
 
     private var lineBlur: CGFloat {
-        LyricsMotionGeometry.lineBlur(
+        guard abs(lineDistance) <= LyricsMotionGeometry.rippleReach else { return 0 }
+        return LyricsMotionGeometry.lineBlur(
             distance: lineDistance,
             isCurrent: state == .now || index == activeLineIndex,
             isBrowsing: isBrowsing,
@@ -208,18 +217,13 @@ struct KaraokeLine: View {
 
     @ViewBuilder
     private var styledContent: some View {
-        if wordSync {
-            TimelineView(
-                .animation(
-                    minimumInterval: 1 / 60,
-                    paused: !(state == .now && fillLive && (renderClock?.shouldAnimate ?? false))
-                )
-            ) { _ in
-                wordText(
-                    at: (state == .now && renderClock != nil)
-                        ? renderClock!.currentTime
-                        : currentTime
-                )
+        if wordSync && state == .now {
+            if fillLive && Motion.enabled, let renderClock, renderClock.shouldAnimate {
+                TimelineView(.animation(minimumInterval: 1 / 60)) { _ in
+                    wordText(at: renderClock.currentTime)
+                }
+            } else {
+                wordText(at: renderClock?.currentTime ?? currentTime)
             }
         } else {
             plainTextContent

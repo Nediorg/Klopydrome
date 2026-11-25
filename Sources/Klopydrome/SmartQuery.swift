@@ -296,7 +296,9 @@ struct QueryExpr: Codable, Equatable, Hashable {
             }
         }
         guard let op, let field, let value else { return false }
-        if case .string(let s) = value, s.trimmingCharacters(in: .whitespaces).isEmpty {
+        if op != .isMissing && op != .isPresent,
+           case .string(let s) = value,
+           s.trimmingCharacters(in: .whitespaces).isEmpty {
             return false
         }
         let actual = QueryField(dsl: field)?.value(from: song)

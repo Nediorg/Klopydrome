@@ -11,55 +11,92 @@ extension AppState {
         limits.maxStreamsBytes = stream
         if let value = serverConfig.totalCacheLimitBytes { limits.maxTotalBytes = value }
         await cache.setLimits(limits)
+        if cachedStreamKeysSeeded {
+            let onDisk = Set(await cache.fileKeys(for: .streams))
+            cachedStreamKeys = onDisk
+        }
+    }
+
+    func ensureCachedStreamKeysSeeded() {
+        guard !cachedStreamKeysSeeded, seedCachedStreamKeysTask == nil, cache != nil else { return }
+        seedCachedStreamKeysTask = Task { [weak self] in
+            await self?.runSeedCachedStreamKeys()
+        }
     }
 
     func seedCachedStreamKeys() async {
         guard !cachedStreamKeysSeeded else { return }
-        cachedStreamKeysSeeded = true
-        guard let cache else { return }
-        let keys = await cache.fileKeys(for: .streams)
-        let dir = cache.directory(for: .streams)
-        var validKeys: [String] = []
-        validKeys.reserveCapacity(keys.count)
-        for key in keys {
-            let url = dir.appendingPathComponent(key)
-            if AudioFileValidator.isValidAudioFile(at: url) {
-                validKeys.append(key)
-            } else {
-                try? FileManager.default.removeItem(at: url)
-            }
+        if seedCachedStreamKeysTask == nil {
+            ensureCachedStreamKeysSeeded()
         }
-        cachedStreamKeys = Set(validKeys)
-        pruneStaleRecordings(in: cache)
+        await seedCachedStreamKeysTask?.value
     }
 
-    private func pruneStaleRecordings(in cache: CacheManager) {
-        let stagingDir = cache.directory(for: .streams)
-            .deletingLastPathComponent()
-            .appendingPathComponent("staging", isDirectory: true)
+    private func runSeedCachedStreamKeys() async {
+        defer { seedCachedStreamKeysTask = nil }
+        guard !cachedStreamKeysSeeded, let cache else { return }
+        let epoch = activeSessionEpoch
+        let keys = await cache.fileKeys(for: .streams)
+        let streamsDir = cache.directory(for: .streams)
         let activeURL = automaticPlaybackRecording?.temporaryURL
-        if let stagedFiles = try? FileManager.default.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil) {
-            for file in stagedFiles where file != activeURL {
-                try? FileManager.default.removeItem(at: file)
+        let staleCutoff = Date().addingTimeInterval(-60)
+
+        let validKeys = await Task.detached(priority: .utility) {
+            var valid: [String] = []
+            valid.reserveCapacity(keys.count)
+            for key in keys {
+                let url = streamsDir.appendingPathComponent(key)
+                if AudioFileValidator.isValidAudioFile(at: url) {
+                    valid.append(key)
+                } else {
+                    try? FileManager.default.removeItem(at: url)
+                }
             }
-        }
-        let recDir = cache.directory(for: .streams)
-            .deletingLastPathComponent()
-            .appendingPathComponent("recording", isDirectory: true)
-        if let files = try? FileManager.default.contentsOfDirectory(at: recDir, includingPropertiesForKeys: nil) {
-            for file in files where file != activeURL {
-                try? FileManager.default.removeItem(at: file)
+            Self.pruneStaleRecordings(
+                streamsDirectory: streamsDir,
+                activeURL: activeURL,
+                olderThan: staleCutoff
+            )
+            return valid
+        }.value
+
+        guard !Task.isCancelled, activeSessionEpoch == epoch, self.cache === cache else { return }
+        cachedStreamKeys.formUnion(validKeys)
+        cachedStreamKeysSeeded = true
+    }
+
+    private nonisolated static func pruneStaleRecordings(
+        streamsDirectory: URL,
+        activeURL: URL?,
+        olderThan cutoff: Date
+    ) {
+        let rootDir = streamsDirectory.deletingLastPathComponent()
+        for folder in ["staging", "recording"] {
+            let dir = rootDir.appendingPathComponent(folder, isDirectory: true)
+            if let files = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey]
+            ) {
+                for file in files where file != activeURL {
+                    let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                    if let modified, modified >= cutoff { continue }
+                    try? FileManager.default.removeItem(at: file)
+                }
             }
         }
     }
 
     func resetCacheState() {
+        seedCachedStreamKeysTask?.cancel()
+        seedCachedStreamKeysTask = nil
         cachedStreamKeys = []
         cachedStreamKeysSeeded = false
     }
 
     func clearCache() async {
         cancelAutomaticPlaybackCache()
+        seedCachedStreamKeysTask?.cancel()
+        seedCachedStreamKeysTask = nil
         cachedStreamKeys = []
         cachedStreamKeysSeeded = true
         replaceDownloadedSongs([])

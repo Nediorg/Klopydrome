@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 private struct DiscordRPCCommand: Encodable {
     struct Arguments: Encodable {
@@ -78,9 +79,17 @@ enum DiscordRPCTransport {
     private static var descriptor: Int32?
     private static var connectedApplicationID: String?
     private static var lastConnectionFailure: Date?
-    private static var connectionGeneration = 0
+    private static let generationLock = OSAllocatedUnfairLock(initialState: 0)
+    private static let statusHandlerLock = OSAllocatedUnfairLock<((ConnectionStatus) -> Void)?>(initialState: nil)
 
-    static var onStatusChange: ((ConnectionStatus) -> Void)?
+    static var onStatusChange: ((ConnectionStatus) -> Void)? {
+        get { statusHandlerLock.withLock { $0 } }
+        set { statusHandlerLock.withLock { $0 = newValue } }
+    }
+
+    private static var currentGeneration: Int {
+        generationLock.withLock { $0 }
+    }
 
     static func setActivity(_ activity: DiscordRichPresenceActivity, applicationID: String) {
         queue.async {
@@ -99,7 +108,7 @@ enum DiscordRPCTransport {
     }
 
     static func clear(applicationID: String) {
-        connectionGeneration &+= 1
+        generationLock.withLock { $0 &+= 1 }
         queue.async {
             if connectedApplicationID == applicationID,
                let descriptor,
@@ -140,7 +149,7 @@ enum DiscordRPCTransport {
     }
 
     private static func performHandshake(on descriptor: Int32, applicationID: String) -> Bool {
-        let generation = connectionGeneration
+        let generation = currentGeneration
         guard let handshake = try? JSONSerialization.data(withJSONObject: [
             "v": rpcVersion,
             "client_id": applicationID
@@ -148,7 +157,7 @@ enum DiscordRPCTransport {
         sendFrame(opcode: handshakeOpcode, payload: handshake, to: descriptor),
         waitForReadability(on: descriptor, timeout: handshakeTimeout, generation: generation),
         let response = receiveFrame(from: descriptor) else {
-            if connectionGeneration == generation {
+            if currentGeneration == generation {
                 report(.handshakeFailed)
             }
             return false
@@ -171,7 +180,7 @@ enum DiscordRPCTransport {
     ) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while true {
-            if connectionGeneration != generation { return false }
+            if currentGeneration != generation { return false }
             var pfd = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
             let result = Darwin.poll(&pfd, 1, 100)
             if result > 0 {
@@ -187,17 +196,18 @@ enum DiscordRPCTransport {
     }
 
     private static func isConnectionUsable(_ descriptor: Int32) -> Bool {
-        var pfd = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-        guard Darwin.poll(&pfd, 1, 0) >= 0 else { return false }
         let dead = Int16(POLLHUP | POLLERR | POLLNVAL)
-        guard pfd.revents & dead == 0 else { return false }
-        if pfd.revents & Int16(POLLIN) != 0 {
+        for _ in 0..<8 {
+            var pfd = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+            guard Darwin.poll(&pfd, 1, 0) >= 0 else { return false }
+            guard pfd.revents & dead == 0 else { return false }
+            guard pfd.revents & Int16(POLLIN) != 0 else { return true }
             var byte: UInt8 = 0
             let read = Darwin.recv(descriptor, &byte, 1, MSG_PEEK)
             if read == 0 { return false }
             if read < 0, errno != EWOULDBLOCK, errno != EAGAIN { return false }
             drainIncomingFrames(from: descriptor)
-            return isConnectionUsable(descriptor)
+            if Self.descriptor != descriptor { return false }
         }
         return true
     }

@@ -90,8 +90,9 @@ extension SmartPlaylistEditorView {
                 }
             case .loaded(let songs):
                 ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                    LazyVStack(spacing: 0) {
+                        ForEach(0..<songs.count, id: \.self) { index in
+                            let song = songs[index]
                             QueueTrackRow(
                                 song: song,
                                 isCurrent: app.player.currentSong?.id == song.id,

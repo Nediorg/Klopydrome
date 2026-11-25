@@ -136,9 +136,7 @@ public actor SwiftDataOfflineRepository: OfflineRepository {
         try modelContext.save()
     }
 
-    public func clearMemoryCache() async {
-        modelContext.rollback()
-    }
+    public func clearMemoryCache() async {}
 }
 
 extension SwiftDataOfflineRepository {
@@ -284,15 +282,28 @@ extension SwiftDataOfflineRepository {
         )
     }
 
-    private func linkDownloadedTracks(songIDs: Set<String>, to album: OfflineAlbum) throws {
-        let totalDownloaded = (try? modelContext.fetchCount(
-            FetchDescriptor<OfflineTrack>(predicate: #Predicate { $0.isDownloaded })
-        )) ?? 0
-        guard totalDownloaded > 0 else { return }
+    func fetchDownloadedTracks(matchingIDs songIDs: Set<String>) throws -> [OfflineTrack] {
+        guard !songIDs.isEmpty else { return [] }
+        let allIDs = Array(songIDs)
+        let chunkSize = 400
+        var result: [OfflineTrack] = []
+        var start = 0
+        while start < allIDs.count {
+            let end = min(start + chunkSize, allIDs.count)
+            let batch = Array(allIDs[start..<end])
+            let desc = FetchDescriptor<OfflineTrack>(
+                predicate: #Predicate { $0.isDownloaded && batch.contains($0.id) }
+            )
+            result.append(contentsOf: try modelContext.fetch(desc))
+            start = end
+        }
+        return result
+    }
 
-        let desc = FetchDescriptor<OfflineTrack>(predicate: #Predicate { $0.isDownloaded })
-        let tracks = (try? modelContext.fetch(desc)) ?? []
-        for track in tracks where songIDs.contains(track.id) {
+    private func linkDownloadedTracks(songIDs: Set<String>, to album: OfflineAlbum) throws {
+        guard !songIDs.isEmpty else { return }
+        let tracks = (try? fetchDownloadedTracks(matchingIDs: songIDs)) ?? []
+        for track in tracks {
             track.album = album
             if track.albumID == nil { track.albumID = album.id }
         }
@@ -309,14 +320,8 @@ extension SwiftDataOfflineRepository {
         let missingIDs = Set(minimalTracks.map(\.id)).subtracting(downloadedByID.keys)
         guard !missingIDs.isEmpty else { return downloadedByID }
 
-        let totalDownloaded = (try? modelContext.fetchCount(
-            FetchDescriptor<OfflineTrack>(predicate: #Predicate { $0.isDownloaded })
-        )) ?? 0
-        guard totalDownloaded > 0 else { return downloadedByID }
-
-        let desc = FetchDescriptor<OfflineTrack>(predicate: #Predicate { $0.isDownloaded })
-        let tracks = (try? modelContext.fetch(desc)) ?? []
-        for track in tracks where missingIDs.contains(track.id) {
+        let tracks = (try? fetchDownloadedTracks(matchingIDs: missingIDs)) ?? []
+        for track in tracks {
             downloadedByID[track.id] = track
         }
         return downloadedByID

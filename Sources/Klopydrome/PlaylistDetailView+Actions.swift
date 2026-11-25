@@ -109,8 +109,7 @@ extension PlaylistDetailView {
         }
     }
 
-    var featuredArtists: [PlaylistFeaturedArtist] {
-        guard filterText.isEmpty else { return [] }
+    func computeFeaturedArtists() -> [PlaylistFeaturedArtist] {
         var counts: [String: (id: String, name: String, coverArt: String?, count: Int)] = [:]
         for song in rows {
             guard let rawName = song.artist?.trimmingCharacters(in: .whitespacesAndNewlines), !rawName.isEmpty else { continue }
@@ -140,7 +139,7 @@ extension PlaylistDetailView {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 20) {
-                    ForEach(featuredArtists.prefix(20)) { featured in
+                    ForEach(cachedFeaturedArtists.prefix(20)) { featured in
                         ArtistTile(
                             artist: Artist(id: featured.id, name: featured.name, coverArt: featured.coverArt),
                             size: 88,

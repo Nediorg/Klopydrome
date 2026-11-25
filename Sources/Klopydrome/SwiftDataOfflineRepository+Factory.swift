@@ -26,11 +26,15 @@ extension SwiftDataOfflineRepository {
         return serverDir.appendingPathComponent("OfflineLibrary.store")
     }
 
-    private static func removeStoreFiles(at url: URL) {
+    private static func quarantineStoreFiles(at url: URL) {
         let fm = FileManager.default
-        try? fm.removeItem(at: url)
-        try? fm.removeItem(at: URL(fileURLWithPath: url.path + "-wal"))
-        try? fm.removeItem(at: URL(fileURLWithPath: url.path + "-shm"))
+        let stamp = Int(Date().timeIntervalSince1970)
+        for suffix in ["", "-wal", "-shm"] {
+            let source = URL(fileURLWithPath: url.path + suffix)
+            guard fm.fileExists(atPath: source.path) else { continue }
+            let quarantined = URL(fileURLWithPath: "\(url.path).corrupt-\(stamp)\(suffix)")
+            try? fm.moveItem(at: source, to: quarantined)
+        }
     }
 
     public static func makeDefault(serverHost: String) throws -> SwiftDataOfflineRepository {
@@ -47,10 +51,22 @@ extension SwiftDataOfflineRepository {
             let container = try ModelContainer(for: schema, configurations: [config])
             return SwiftDataOfflineRepository(modelContainer: container)
         } catch {
-            removeStoreFiles(at: storeLocation)
+            quarantineStoreFiles(at: storeLocation)
             let container = try ModelContainer(for: schema, configurations: [config])
             return SwiftDataOfflineRepository(modelContainer: container)
         }
+    }
+
+    public static func makeDefaultAsync(serverHost: String) async throws -> SwiftDataOfflineRepository {
+        try await Task.detached(priority: .utility) {
+            try makeDefault(serverHost: serverHost)
+        }.value
+    }
+
+    public static func makeInMemoryAsync() async throws -> SwiftDataOfflineRepository {
+        try await Task.detached(priority: .utility) {
+            try makeInMemory()
+        }.value
     }
 
     public static func makeInMemory() throws -> SwiftDataOfflineRepository {

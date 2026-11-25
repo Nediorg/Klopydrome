@@ -18,11 +18,9 @@ struct SearchResultsView: View {
         }
     }
 
-    private var isAllEmpty: Bool {
-        artists.isEmpty && albums.isEmpty && songs.isEmpty && matchingPlaylists.isEmpty
-    }
-
     var body: some View {
+        let playlists = matchingPlaylists
+        let allEmpty = artists.isEmpty && albums.isEmpty && songs.isEmpty && playlists.isEmpty
         ZStack {
             AMColor.background.ignoresSafeArea()
 
@@ -35,7 +33,7 @@ struct SearchResultsView: View {
                     description: Text("Enter a search to find artists, albums, and songs.".localized)
                 )
                 .emptyStatePinnedToTop()
-            } else if isAllEmpty {
+            } else if allEmpty {
                 ContentUnavailableView(
                     "Nothing Found".localized,
                     systemImage: "magnifyingglass",
@@ -43,10 +41,11 @@ struct SearchResultsView: View {
                 )
                 .emptyStatePinnedToTop()
             } else {
+                let topItems = computeTopResultItems(matchingPlaylists: playlists)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 28) {
-                        if !topResultItems.isEmpty {
-                            topResultsSection
+                        if !topItems.isEmpty {
+                            topResultsSection(topItems)
                         }
                         if !songs.isEmpty {
                             songsSection
@@ -57,8 +56,8 @@ struct SearchResultsView: View {
                         if !artists.isEmpty {
                             artistSection
                         }
-                        if !matchingPlaylists.isEmpty {
-                            playlistSection
+                        if !playlists.isEmpty {
+                            playlistSection(playlists)
                         }
                     }
                     .padding(.horizontal, 28)
@@ -90,7 +89,7 @@ private enum SearchTopResultItem: Identifiable {
 
 extension SearchResultsView {
 
-    private var topResultItems: [SearchTopResultItem] {
+    private func computeTopResultItems(matchingPlaylists: [PlaylistSummary]) -> [SearchTopResultItem] {
         var items: [SearchTopResultItem] = []
 
         if let artist = artists.first {
@@ -128,7 +127,7 @@ extension SearchResultsView {
         return items
     }
 
-    private var topResultsSection: some View {
+    private func topResultsSection(_ topItems: [SearchTopResultItem]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("Top Results".localized)
 
@@ -136,7 +135,7 @@ extension SearchResultsView {
                 columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
                 spacing: 8
             ) {
-                ForEach(topResultItems) { item in
+                ForEach(topItems) { item in
                     switch item {
                     case .artist(let artist):
                         ArtistPillCard(artist: artist) {
@@ -182,7 +181,7 @@ extension SearchResultsView {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("Albums".localized)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 16) {
+                LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(albums) { album in
                         Button {
                             app.openAlbumInLibrary(album)
@@ -203,7 +202,7 @@ extension SearchResultsView {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("Artists".localized)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 16) {
+                LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(artists) { artist in
                         ArtistTile(artist: artist)
                     }
@@ -215,12 +214,12 @@ extension SearchResultsView {
         }
     }
 
-    private var playlistSection: some View {
+    private func playlistSection(_ playlists: [PlaylistSummary]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("Playlists".localized)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 16) {
-                    ForEach(matchingPlaylists) { playlist in
+                LazyHStack(alignment: .top, spacing: 16) {
+                    ForEach(playlists) { playlist in
                         Button {
                             app.openPlaylist(playlist)
                         } label: {
@@ -256,15 +255,23 @@ extension SearchResultsView {
 
         if app.client == nil || app.isOfflineSession {
             let lower = query.lowercased()
-            songs = app.library.songs.filter {
-                $0.displayTitle.lowercased().contains(lower) ||
-                ($0.artist?.lowercased().contains(lower) ?? false) ||
-                ($0.album?.lowercased().contains(lower) ?? false)
-            }
-            albums = app.library.albums.filter {
-                $0.displayName.lowercased().contains(lower) ||
-                ($0.artist?.lowercased().contains(lower) ?? false)
-            }
+            let allSongs = app.library.songs
+            let allAlbums = app.library.albums
+            let (filteredSongs, filteredAlbums) = await Task.detached(priority: .userInitiated) {
+                let matchedSongs = allSongs.filter {
+                    $0.displayTitle.lowercased().contains(lower) ||
+                    ($0.artist?.lowercased().contains(lower) ?? false) ||
+                    ($0.album?.lowercased().contains(lower) ?? false)
+                }
+                let matchedAlbums = allAlbums.filter {
+                    $0.displayName.lowercased().contains(lower) ||
+                    ($0.artist?.lowercased().contains(lower) ?? false)
+                }
+                return (matchedSongs, matchedAlbums)
+            }.value
+            guard !Task.isCancelled else { return }
+            songs = filteredSongs
+            albums = filteredAlbums
             artists = []
             return
         }

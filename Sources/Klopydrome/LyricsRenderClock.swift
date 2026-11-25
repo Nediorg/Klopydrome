@@ -1,14 +1,15 @@
 import Foundation
-import Observation
+import NavidromeClient
 
 @MainActor
-@Observable
 final class LyricsRenderClock {
     private var sampledTime: Double = 0
     private var sampledAt = Date()
     private var isPlaying = false
     private var rate: Double = 1
     private let maxExtrapolation: TimeInterval = 0.35
+
+    var currentRate: Double { rate }
 
     var currentTime: Double {
         guard isPlaying else { return sampledTime }

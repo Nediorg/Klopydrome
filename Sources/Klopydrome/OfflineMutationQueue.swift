@@ -79,9 +79,9 @@ struct OfflineMutations: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.stars = (try? container.decode([String: QueuedStarAction].self, forKey: .stars)) ?? [:]
-        self.ratings = (try? container.decode([String: QueuedRatingAction].self, forKey: .ratings)) ?? [:]
-        self.playlists = (try? container.decode([QueuedPlaylistAction].self, forKey: .playlists)) ?? []
+        self.stars = try container.decodeIfPresent([String: QueuedStarAction].self, forKey: .stars) ?? [:]
+        self.ratings = try container.decodeIfPresent([String: QueuedRatingAction].self, forKey: .ratings) ?? [:]
+        self.playlists = try container.decodeIfPresent([QueuedPlaylistAction].self, forKey: .playlists) ?? []
     }
 }
 
@@ -91,12 +91,7 @@ actor OfflineMutationStore {
 
     init(fileURL: URL) {
         self.fileURL = fileURL
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode(OfflineMutations.self, from: data) {
-            self.mutations = decoded
-        } else {
-            self.mutations = OfflineMutations()
-        }
+        self.mutations = Self.loadMutations(from: fileURL)
     }
 
     init(serverHost: String) {
@@ -106,17 +101,34 @@ actor OfflineMutationStore {
         self.fileURL = url
 
         let legacyRoot = CacheManager.root(forServer: serverHost)
-        let legacyURL = legacyRoot.appendingPathComponent("metadata", isDirectory: true).appendingPathComponent("offline_mutations.json")
+        let legacyURL = legacyRoot
+            .appendingPathComponent("metadata", isDirectory: true)
+            .appendingPathComponent("offline_mutations.json")
+        var readURL = url
         if !FileManager.default.fileExists(atPath: url.path),
            FileManager.default.fileExists(atPath: legacyURL.path) {
-            try? FileManager.default.moveItem(at: legacyURL, to: url)
+            if (try? FileManager.default.moveItem(at: legacyURL, to: url)) == nil {
+                readURL = legacyURL
+            }
         }
 
-        if let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode(OfflineMutations.self, from: data) {
-            self.mutations = decoded
-        } else {
-            self.mutations = OfflineMutations()
+        self.mutations = Self.loadMutations(from: readURL)
+    }
+
+    private static func loadMutations(from url: URL) -> OfflineMutations {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return OfflineMutations()
+        }
+        guard let data = try? Data(contentsOf: url) else {
+            return OfflineMutations()
+        }
+        do {
+            return try JSONDecoder().decode(OfflineMutations.self, from: data)
+        } catch {
+            let stamp = Int(Date().timeIntervalSince1970)
+            let quarantine = URL(fileURLWithPath: "\(url.path).corrupt-\(stamp)")
+            try? FileManager.default.moveItem(at: url, to: quarantine)
+            return OfflineMutations()
         }
     }
 

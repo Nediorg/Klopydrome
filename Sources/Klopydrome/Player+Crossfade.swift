@@ -67,13 +67,17 @@ extension Player {
             mpvEngine.volume = outputGain
             return
         }
-        let elapsed = CFAbsoluteTimeGetCurrent() - active.startTime
+        let referenceTime = active.pausedAt ?? CFAbsoluteTimeGetCurrent()
+        let elapsed = max(0, referenceTime - active.startTime)
         let gains = CrossfadeMath.gains(progress: elapsed / max(0.1, active.duration))
         mpvEngine.volume = outputGain * gains.outgoing
         crossfadeEngine?.volume = outputGain * gains.incoming
     }
 
     func resetCrossfadePreload() {
+        crossfadePreloadGeneration += 1
+        crossfadePreloadTask?.cancel()
+        crossfadePreloadTask = nil
         if let engine = crossfadeEngine {
             clearCallbacks(on: engine)
             engine.stop()
@@ -205,7 +209,14 @@ extension Player {
         crossfadeEngine = engine
         crossfadeNextSongID = song.id
         crossfadeSourceURL = url
-        Task { try? await engine.load(url: url, streamRecordURL: nil, replayGain: song.replayGain) }
+        let generation = crossfadePreloadGeneration
+        crossfadePreloadTask = Task { @MainActor [weak self, weak engine] in
+            guard !Task.isCancelled,
+                  let self,
+                  self.crossfadePreloadGeneration == generation,
+                  let engine else { return }
+            try? await engine.load(url: url, streamRecordURL: nil, replayGain: song.replayGain)
+        }
     }
 
     private func startCrossfade(to next: SubsonicSong, remaining: Double) {

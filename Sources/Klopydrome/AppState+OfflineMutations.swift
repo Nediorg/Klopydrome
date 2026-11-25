@@ -254,16 +254,31 @@ extension AppState {
         isFlushingOfflineMutations = true
         defer { isFlushingOfflineMutations = false }
 
-        if !mutations.playlists.isEmpty {
-            await flushQueuedPlaylists(client: client, store: store, playlists: mutations.playlists)
-        }
-        if !mutations.stars.isEmpty {
-            await flushQueuedStars(client: client, store: store, stars: mutations.stars)
-        }
-        if !mutations.ratings.isEmpty {
-            await flushQueuedRatings(client: client, store: store, ratings: mutations.ratings)
-        }
+        await drainPendingMutations(client: client, store: store, initial: mutations)
         try? await Task.sleep(for: .milliseconds(300))
+    }
+
+    private func drainPendingMutations(
+        client: SubsonicClient,
+        store: OfflineMutationStore,
+        initial: OfflineMutations
+    ) async {
+        var pending = initial
+        for _ in 0..<5 where !pending.isEmpty {
+            let before = pending
+            if !pending.playlists.isEmpty {
+                await flushQueuedPlaylists(client: client, store: store, playlists: pending.playlists)
+            }
+            if !pending.stars.isEmpty {
+                await flushQueuedStars(client: client, store: store, stars: pending.stars)
+            }
+            if !pending.ratings.isEmpty {
+                await flushQueuedRatings(client: client, store: store, ratings: pending.ratings)
+            }
+            let remaining = await store.currentMutations()
+            if remaining == before { break }
+            pending = remaining
+        }
     }
 
     private func discardPendingMutations(
@@ -402,8 +417,8 @@ extension AppState {
             await store.removeStars(ids: appliedIDs)
             withMutation(keyPath: \.starOverrides) {
                 for id in appliedIDs {
-                    if let star = stars[id] {
-                        starOverrides[id] = star.isStarred
+                    if let star = stars[id], star.kind != .playlist, starOverrides[id] == star.isStarred {
+                        starOverrides.removeValue(forKey: id)
                     }
                 }
             }
@@ -449,8 +464,8 @@ extension AppState {
             await store.removeRatings(ids: appliedIDs)
             withMutation(keyPath: \.ratingOverrides) {
                 for id in appliedIDs {
-                    if let rating = ratings[id] {
-                        ratingOverrides[id] = rating.rating
+                    if let rating = ratings[id], ratingOverrides[id] == rating.rating {
+                        ratingOverrides.removeValue(forKey: id)
                     }
                 }
             }

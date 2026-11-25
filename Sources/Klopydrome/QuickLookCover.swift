@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import NavidromeClient
 import Quartz
 
 struct QuickLookCover: NSViewRepresentable {
@@ -14,7 +15,6 @@ struct QuickLookCover: NSViewRepresentable {
         view.title = title
         view.size = size
         view.coverArt = coverArt
-        view.preparePreviewItemIfNeeded()
         let hosting = NSHostingView(
             rootView: CoverArtView(coverArt: coverArt, size: size, cornerRadius: cornerRadius, shadow: shadow)
         )
@@ -38,7 +38,6 @@ struct QuickLookCover: NSViewRepresentable {
         nsView.title = title
         nsView.size = size
         nsView.coverArt = coverArt
-        nsView.preparePreviewItemIfNeeded()
         if let hosting = nsView.hostingView {
             hosting.rootView = CoverArtView(
                 coverArt: coverArt,
@@ -69,7 +68,8 @@ struct QuickLookCover: NSViewRepresentable {
         var coverArt: String? {
             didSet {
                 if coverArt != oldValue {
-                    preparePreviewItemIfNeeded()
+                    previewItem = nil
+                    previewCoverArt = nil
                 }
             }
         }
@@ -87,26 +87,6 @@ struct QuickLookCover: NSViewRepresentable {
             upgradeTask = nil
             previewItem = nil
             previewCoverArt = nil
-        }
-
-        func preparePreviewItemIfNeeded() {
-            guard let coverArt, !coverArt.isEmpty else {
-                previewItem = nil
-                previewCoverArt = nil
-                return
-            }
-            let itemTitle = title ?? "Cover".localized
-            if previewCoverArt == coverArt, let item = previewItem {
-                item.previewItemTitle = itemTitle
-                return
-            }
-            if let directURL = CoverArtStore.shared.cachedQuickLookFileURL(
-                coverArt: coverArt,
-                displayPixels: Int(size * 2)
-            ) {
-                previewItem = CoverPreviewItem(url: directURL, title: itemTitle)
-                previewCoverArt = coverArt
-            }
         }
 
         override var acceptsFirstResponder: Bool { true }
@@ -157,9 +137,7 @@ struct QuickLookCover: NSViewRepresentable {
                 }
             }
 
-            preparePreviewItemIfNeeded()
-
-            if previewItem != nil {
+            if previewCoverArt == coverArt, previewItem != nil {
                 guard let panel = QLPreviewPanel.shared() else { return }
                 panel.dataSource = self
                 panel.delegate = self
@@ -275,11 +253,13 @@ struct QuickLookCover: NSViewRepresentable {
         }
 
         override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
-            preparePreviewItemIfNeeded()
             panel.dataSource = self
             panel.delegate = self
-            if let coverArt {
+            if let coverArt, !coverArt.isEmpty {
                 configurePanelGeometry(panel, coverArt: coverArt)
+                if previewCoverArt != coverArt || previewItem == nil {
+                    startOpenTask(coverArt: coverArt)
+                }
             }
         }
 

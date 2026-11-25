@@ -43,6 +43,7 @@ struct GenresView: View {
     }
 
     var body: some View {
+        let currentIndexes = indexes
         Group {
             if let loadError {
                 LibraryUnavailableView(
@@ -51,9 +52,9 @@ struct GenresView: View {
                     message: loadError,
                     retry: { Task { await load() } }
                 )
-            } else if loading && indexes.isEmpty {
+            } else if loading && currentIndexes.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if indexes.isEmpty {
+            } else if currentIndexes.isEmpty {
                 LibraryUnavailableView(
                     title: "No Genres".localized,
                     systemImage: "guitars",
@@ -61,7 +62,7 @@ struct GenresView: View {
                 )
             } else {
                 List {
-                    ForEach(indexes) { index in
+                    ForEach(currentIndexes) { index in
                         Section(index.name) {
                             ForEach(index.genres) { genre in
                                 let name = genre.value ?? "Unknown Genre".localized

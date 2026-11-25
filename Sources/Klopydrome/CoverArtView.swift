@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import NavidromeClient
 
 struct CoverArtView: View {
     let coverArt: String?
@@ -35,7 +36,7 @@ struct CoverArtView: View {
             _image = State(initialValue: nil)
             _renderedCoverArt = State(initialValue: nil)
         } else {
-            let cached = CoverArtStore.shared.cachedImage(coverArt: coverArt, size: Int(size * 2))
+            let cached = CoverArtStore.shared.exactCachedImage(coverArt: coverArt, size: Int(size * 2))
             _image = State(initialValue: cached)
             _renderedCoverArt = State(initialValue: cached != nil ? coverArt : nil)
         }
@@ -88,6 +89,7 @@ struct CoverArtView: View {
         .accessibilityAddTraits(.isImage)
         .animation(.easeInOut(duration: 0.28), value: renderedCoverArt)
         .onReceive(NotificationCenter.default.publisher(for: .foregroundRefreshRequested)) { _ in
+            guard image == nil || renderedCoverArt != coverArt || loadFailed else { return }
             loadFailed = false
             retryNonce += 1
         }
@@ -115,7 +117,7 @@ struct CoverArtView: View {
                     renderedCoverArt = art
                 }
                 loadFailed = false
-                schedulePreviousImageCleanup(for: art)
+                await clearPreviousImageAfterTransition(for: art)
                 return
             }
 
@@ -166,7 +168,6 @@ struct CoverArtView: View {
                                     renderedCoverArt = art
                                 }
                                 loadFailed = false
-                                schedulePreviousImageCleanup(for: art)
                             } else {
                                 withAnimation(.easeInOut(duration: 0.18)) {
                                     previousImage = nil
@@ -177,6 +178,9 @@ struct CoverArtView: View {
                                 loadFailed = true
                             }
                         }
+                        if box.image != nil {
+                            await clearPreviousImageAfterTransition(for: art)
+                        }
                         return
                     }
                 }
@@ -184,15 +188,12 @@ struct CoverArtView: View {
         }
     }
 
-    private func schedulePreviousImageCleanup(for art: String) {
+    private func clearPreviousImageAfterTransition(for art: String) async {
         guard previousImage != nil else { return }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(350))
-            if renderedCoverArt == art {
-                previousImage = nil
-                previousCoverArt = nil
-            }
-        }
+        try? await Task.sleep(for: .milliseconds(350))
+        guard !Task.isCancelled, renderedCoverArt == art else { return }
+        previousImage = nil
+        previousCoverArt = nil
     }
 }
 

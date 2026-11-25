@@ -125,15 +125,18 @@ extension AppState {
     ) {
         var mergedShelves = library.homeShelves
         var mergedErrors: [AlbumListType: String] = [:]
+        var succeededCount = 0
         for (type, albums) in shelves {
-            if let error = shelfErrors[type], albums.isEmpty,
-               let existing = library.homeShelves[type], !existing.isEmpty {
-                mergedShelves[type] = existing
-            } else {
-                mergedShelves[type] = albums
-                if let error = shelfErrors[type] {
+            if let error = shelfErrors[type] {
+                if albums.isEmpty, let existing = library.homeShelves[type], !existing.isEmpty {
+                    mergedShelves[type] = existing
+                } else {
+                    mergedShelves[type] = albums
                     mergedErrors[type] = error
                 }
+            } else {
+                mergedShelves[type] = albums
+                succeededCount += 1
             }
         }
         library.homeShelves = mergedShelves
@@ -147,7 +150,9 @@ extension AppState {
         if let favoritesSongs {
             library.favoritesSongs = favoritesSongs
         }
-        library.homeShelvesLoaded = true
+        if succeededCount > 0 || !mergedShelves.values.allSatisfy(\.isEmpty) {
+            library.homeShelvesLoaded = true
+        }
         if favoritesArtists != nil || favoritesAlbums != nil || favoritesSongs != nil {
             library.favoritesLoaded = true
         }

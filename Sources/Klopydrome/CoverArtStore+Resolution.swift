@@ -53,37 +53,26 @@ extension CoverArtStore {
         } else {
             candidates = Self.candidateFallbackSizes.filter { $0 > 0 }.sorted(by: >)
         }
-
-        for candidate in candidates {
-            let key = CacheManager.coverKey(coverArt: coverArt, size: candidate)
-            if await cache.hasFile(for: .covers, key: key),
-               let data = await cache.readData(for: .covers, key: key),
-               let image = decodeImage(from: data, requestedSize: requestedSize) {
-                coverLogger.debug("disk reuse fallback coverArt=\(coverArt, privacy: .private) found=\(candidate) for=\(requestedSize.map(String.init) ?? "orig")")
-                lock.withLock {
-                    _ = cachedSizes[coverArt, default: []].insert(requestedSize ?? 0)
-                }
-                return image
-            }
+        let keys = candidates.map { CacheManager.coverKey(coverArt: coverArt, size: $0) }
+        guard let match = await cache.firstExistingData(for: .covers, keys: keys),
+              let image = decodeImage(from: match.data, requestedSize: requestedSize) else {
+            return nil
         }
-        return nil
+        coverLogger.debug("disk reuse fallback coverArt=\(coverArt, privacy: .private) key=\(match.key, privacy: .private)")
+        return image
     }
 
     private func findLargerCachedCoverOnDisk(coverArt: String, than size: Int) async -> NSImage? {
         guard let cache else { return nil }
-        for largerSize in CoverResolution.candidateLargerSizes(than: size) {
-            let largerKey = CacheManager.coverKey(coverArt: coverArt, size: largerSize)
-            if await cache.hasFile(for: .covers, key: largerKey),
-               let data = await cache.readData(for: .covers, key: largerKey),
-               let image = decodeImage(from: data, requestedSize: size) {
-                coverLogger.debug("disk reuse larger coverArt=\(coverArt, privacy: .private) found=\(largerSize) for=\(size)")
-                lock.withLock {
-                    _ = cachedSizes[coverArt, default: []].insert(size)
-                }
-                return image
-            }
+        let keys = CoverResolution.candidateLargerSizes(than: size).map {
+            CacheManager.coverKey(coverArt: coverArt, size: $0)
         }
-        return nil
+        guard let match = await cache.firstExistingData(for: .covers, keys: keys),
+              let image = decodeImage(from: match.data, requestedSize: size) else {
+            return nil
+        }
+        coverLogger.debug("disk reuse larger coverArt=\(coverArt, privacy: .private) key=\(match.key, privacy: .private)")
+        return image
     }
 
     func resolveArtist(artistURL: String, size: Int) async -> FetchOutcome {
@@ -203,11 +192,19 @@ extension CoverArtStore {
 
     func bounded(_ image: NSImage, requestedSize: Int?) -> NSImage {
         let targetSide = requestedSize.map(CGFloat.init) ?? Self.maxDecodedSide
-        let largest = max(image.size.width, image.size.height)
+        let pixelWidth: CGFloat
+        let pixelHeight: CGFloat
+        if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+            pixelWidth = CGFloat(rep.pixelsWide)
+            pixelHeight = CGFloat(rep.pixelsHigh)
+        } else {
+            pixelWidth = image.size.width
+            pixelHeight = image.size.height
+        }
+        let largest = max(pixelWidth, pixelHeight)
         guard largest > targetSide else { return image }
         let scale = targetSide / largest
-        let targetSize = NSSize(width: image.size.width * scale,
-                                height: image.size.height * scale)
+        let targetSize = NSSize(width: pixelWidth * scale, height: pixelHeight * scale)
         guard let ctx = CGContext(data: nil,
                                   width: max(1, Int(targetSize.width.rounded())),
                                   height: max(1, Int(targetSize.height.rounded())),

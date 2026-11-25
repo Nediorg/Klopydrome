@@ -201,12 +201,29 @@ final class AppState {
     }
 
     var followedPlaylistIDs: Set<String> = [] {
-        didSet { saveFollowedPlaylists() }
+        didSet {
+            guard !isLoadingFollowedPlaylists else { return }
+            saveFollowedPlaylists()
+        }
     }
 
+    @ObservationIgnored
+    var isLoadingFollowedPlaylists = false
+
     var recentPlaylistIDs: [String] {
-        get { UserDefaults.standard.stringArray(forKey: recentPlaylistsKey) ?? [] }
-        set { UserDefaults.standard.set(newValue, forKey: recentPlaylistsKey) }
+        get {
+            let scopedKey = "\(recentPlaylistsKey).\(effectiveStorageKey)"
+            if let scoped = UserDefaults.standard.stringArray(forKey: scopedKey) {
+                return scoped
+            }
+            return serverProfiles.count <= 1
+                ? (UserDefaults.standard.stringArray(forKey: recentPlaylistsKey) ?? [])
+                : []
+        }
+        set {
+            let scopedKey = "\(recentPlaylistsKey).\(effectiveStorageKey)"
+            UserDefaults.standard.set(newValue, forKey: scopedKey)
+        }
     }
 
     var queuePersistenceEnabled = false {
@@ -215,17 +232,30 @@ final class AppState {
 
     var activeCacheTasks: Set<String> = []
     var cancelledDownloads: Set<String> = []
-    var cachedStreamKeys: Set<String> = []
+    var cachedStreamKeys: Set<String> = [] {
+        didSet {
+            rebuildCachedStreamStems()
+        }
+    }
+    @ObservationIgnored var cachedStreamStems: Set<String> = []
     var cachedStreamKeysSeeded = false
+    @ObservationIgnored var seedCachedStreamKeysTask: Task<Void, Never>?
     let configKey = "serverConfig"
     let followedKey = "followedPlaylists"
-    private let queuePersistenceKey = "queuePersistenceEnabled"
-    private let recentPlaylistsKey = "recentPlaylists"
+    let queuePersistenceKey = "queuePersistenceEnabled"
+    let recentPlaylistsKey = "recentPlaylists"
+
+    @ObservationIgnored
+    var activeSessionEpoch = UUID()
 
     var currentCacheTask: Task<Void, Never>?
     var lyricsTask: Task<Void, Never>?
     var scrobbleTask: Task<Void, Never>?
     var warmupTask: Task<Void, Never>?
+    @ObservationIgnored
+    var queueSaveTask: Task<Void, Never>?
+    @ObservationIgnored
+    var queueRestoreTask: Task<Void, Never>?
 
     @ObservationIgnored
     var starOverrides: [String: Bool] = [:]
@@ -280,8 +310,17 @@ final class AppState {
         setupMemoryPressureMonitoring()
         TrackFileExporter.shared.configure(environment: trackExportEnvironment)
     }
+}
 
-    private func setupMemoryPressureMonitoring() {
+extension AppState {
+    @discardableResult
+    func advanceSessionEpoch() -> UUID {
+        let next = UUID()
+        activeSessionEpoch = next
+        return next
+    }
+
+    func setupMemoryPressureMonitoring() {
         MemoryPressureMonitor.shared.start { [weak self] in
             Task { @MainActor [weak self] in
                 self?.handleMemoryPressure()
@@ -310,7 +349,7 @@ final class AppState {
         smartPlaylistEngine?.clearMemoryCache()
     }
 
-    private func loadPersisted() {
+    func loadPersisted() {
         if let data = UserDefaults.standard.data(forKey: configKey),
            let config = try? JSONDecoder().decode(ServerConfig.self, from: data) {
             serverConfig = config

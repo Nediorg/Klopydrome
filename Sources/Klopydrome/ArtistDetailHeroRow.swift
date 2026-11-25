@@ -175,9 +175,9 @@ struct ArtistHeroRow: View {
             .zIndex(1)
 
             HStack(alignment: .top, spacing: 16) {
-                ForEach(Array(columns.enumerated()), id: \.offset) { _, colItems in
+                ForEach(0..<columns.count, id: \.self) { colIdx in
                     CompactSongColumn(
-                        items: colItems,
+                        items: columns[colIdx],
                         allSongs: top,
                         subtitle: { song in
                             let yearStr = song.year.map(String.init)

@@ -71,14 +71,21 @@ extension AppState {
             playlistLoadStates[playlistID] = state
         }
         if let offlineRepository {
+            let existing = playlistLoadStates[playlistID]?.detail
             let summary = library.playlists.first(where: { $0.id == playlistID })
             let detail = PlaylistDetail(
                 id: playlistID,
-                name: summary?.name ?? "",
-                comment: summary?.comment,
+                name: existing?.name ?? summary?.name ?? "",
+                comment: existing?.comment ?? summary?.comment,
+                owner: existing?.owner ?? summary?.owner,
+                coverArt: existing?.coverArt ?? summary?.coverArt,
                 songCount: updatedSongs.count,
                 duration: updatedSongs.reduce(0) { $0 + ($1.duration ?? 0) },
-                isPublic: summary?.isPublic ?? false,
+                created: existing?.created ?? summary?.created,
+                changed: existing?.changed ?? summary?.changed,
+                isPublic: existing?.isPublic ?? summary?.isPublic ?? false,
+                isReadonly: existing?.isReadonly ?? summary?.isReadonly,
+                validUntil: existing?.validUntil ?? summary?.validUntil,
                 entry: updatedSongs
             )
             try? await offlineRepository.savePlaylistDetail(detail)
@@ -154,7 +161,9 @@ extension AppState {
 
     func refreshPlaylists() async {
         guard let client else { return }
+        let epoch = activeSessionEpoch
         guard let fresh = try? await client.getPlaylists() else { return }
+        guard activeSessionEpoch == epoch else { return }
         let summariesByID = Dictionary(uniqueKeysWithValues: fresh.map { ($0.id, $0) })
         library.playlistDetails = library.playlistDetails.filter { id, detail in
             guard let summary = summariesByID[id] else { return false }
@@ -163,6 +172,7 @@ extension AppState {
         library.playlists = fresh
         library.playlistsLoaded = true
         await persistOfflinePlaylists(fresh)
+        guard activeSessionEpoch == epoch else { return }
         await persistPlaylistsToDisk()
     }
 
@@ -184,11 +194,9 @@ extension AppState {
     func invalidatePlaylistDetail(for playlistID: String) {
         cancelPlaylistLoad(for: playlistID)
         library.playlistDetails[playlistID] = nil
-        if player.currentPlaylist?.id == playlistID {
-            player.playbackContext = nil
-        }
-        Task { [weak self] in
-            await self?.cache?.removeFile(for: .metadata, key: "detail_playlist_\(playlistID)")
+        let targetCache = cache
+        Task {
+            await targetCache?.removeFile(for: .metadata, key: "detail_playlist_\(playlistID)")
         }
     }
 
@@ -244,6 +252,7 @@ extension AppState {
         state.songCount = newCount
         let newDuration = max(0, (state.detail?.duration ?? 0) - totalDurationRemoved)
 
+        var updatedDetailToPersist: PlaylistDetail?
         if let oldDetail = state.detail {
             let updatedDetail = PlaylistDetail(
                 id: oldDetail.id,
@@ -262,24 +271,39 @@ extension AppState {
             )
             state.detail = updatedDetail
             cachePlaylistDetail(updatedDetail)
-            await persistPlaylistDetailToDisk(updatedDetail)
-            let repo = offlineRepository
-            Task.detached(priority: .utility) {
-                try? await repo?.savePlaylistDetail(updatedDetail)
-            }
             syncPlaylistSummaryWithDetail(updatedDetail)
+            updatedDetailToPersist = updatedDetail
         }
 
         playlistLoadStates[playlistID] = state
 
         if player.currentPlaylist?.id == playlistID {
-            let removedIDs = Set(removedPairs.map(\.song.id))
-            for (qIdx, qSong) in player.queue.enumerated().reversed() where removedIDs.contains(qSong.id) {
-                player.remove(at: qIdx)
+            removeSongsFromActiveQueue(removedPairs)
+        }
+
+        if let updatedDetail = updatedDetailToPersist {
+            await persistPlaylistDetailToDisk(updatedDetail)
+            let repo = offlineRepository
+            Task.detached(priority: .utility) {
+                try? await repo?.savePlaylistDetail(updatedDetail)
             }
         }
 
         return removedPairs
+    }
+
+    private func removeSongsFromActiveQueue(_ removedPairs: [(index: Int, song: SubsonicSong)]) {
+        var remainingCounts: [String: Int] = [:]
+        for pair in removedPairs {
+            remainingCounts[pair.song.id, default: 0] += 1
+        }
+        for qIdx in player.queue.indices.reversed() {
+            let songID = player.queue[qIdx].id
+            if let count = remainingCounts[songID], count > 0 {
+                remainingCounts[songID] = count - 1
+                player.remove(at: qIdx)
+            }
+        }
     }
 
     private func applyServerPlaylistRemoval(playlistID: String, serverSummary: PlaylistSummary) async {
@@ -441,7 +465,11 @@ extension AppState {
         do {
             try await client.deletePlaylist(id: playlist.id)
         } catch {
+            connectionError = error.localizedDescription
             return
+        }
+        if player.currentPlaylist?.id == playlist.id {
+            player.playbackContext = nil
         }
         if nav.selectedPlaylist?.id == playlist.id {
             nav.selected = .playlists
@@ -461,9 +489,11 @@ extension AppState {
     }
 
     func movePlaylistTrack(playlistId: String, fromIndex: Int, toIndex: Int) async throws {
-        guard confirmOfflineAction() else { return }
-        guard let navidrome else { throw SubsonicError.offline }
+        guard confirmOfflineAction() else { throw SubsonicError.offline }
+        guard let navidrome, allowsNetworkRequests else { throw SubsonicError.offline }
+        let epoch = sessionEpoch
         try await navidrome.movePlaylistTrack(playlistId: playlistId, fromIndex: fromIndex, toIndex: toIndex)
+        guard sessionEpoch == epoch else { return }
         if var state = playlistLoadStates[playlistId], let oldDetail = state.detail {
             let updatedDetail = PlaylistDetail(
                 id: oldDetail.id,

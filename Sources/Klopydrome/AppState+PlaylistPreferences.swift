@@ -4,12 +4,18 @@ import NavidromeClient
 extension AppState {
 
     func loadFollowedPlaylists() {
-        guard let ids = UserDefaults.standard.stringArray(forKey: followedKey) else { return }
+        let scopedKey = "\(followedKey).\(effectiveStorageKey)"
+        let ids = UserDefaults.standard.stringArray(forKey: scopedKey)
+            ?? (serverProfiles.count <= 1 ? UserDefaults.standard.stringArray(forKey: followedKey) : nil)
+            ?? []
+        isLoadingFollowedPlaylists = true
         followedPlaylistIDs = Set(ids)
+        isLoadingFollowedPlaylists = false
     }
 
     func saveFollowedPlaylists() {
-        UserDefaults.standard.set(Array(followedPlaylistIDs).sorted(), forKey: followedKey)
+        let scopedKey = "\(followedKey).\(effectiveStorageKey)"
+        UserDefaults.standard.set(Array(followedPlaylistIDs).sorted(), forKey: scopedKey)
     }
 
     func isFollowed(_ playlist: PlaylistSummary) -> Bool {

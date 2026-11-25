@@ -15,70 +15,109 @@ extension AppState {
 
     func restoreLibraryFromDiskCache() async {
         guard let cache else { return }
-        await restorePlaylistsAndAlbums(cache: cache)
-        await restoreCatalogAndSongs(cache: cache)
-        await restoreHomeAndFavorites(cache: cache)
+        async let playlistsAndAlbums: Void = restorePlaylistsAndAlbums(cache: cache)
+        async let catalog: Void = restoreCatalogAndSongs(cache: cache)
+        async let homeAndFavorites: Void = restoreHomeAndFavorites(cache: cache)
+        _ = await (playlistsAndAlbums, catalog, homeAndFavorites)
     }
 
-    private func readCached<T: Decodable>(cache: CacheManager, key: String) async -> T? {
+    private func readCached<T: Decodable & Sendable>(cache: CacheManager, key: String) async -> T? {
         guard let data = await cache.readData(for: .metadata, key: key) else { return nil }
-        return autoreleasepool { try? JSONDecoder().decode(T.self, from: data) }
+        return await Task.detached(priority: .utility) {
+            autoreleasepool { try? JSONDecoder().decode(T.self, from: data) }
+        }.value
     }
 
-    private func readCachedArray<T: Decodable>(cache: CacheManager, key: String) async -> [T]? {
+    private func readCachedArray<T: Decodable & Sendable>(cache: CacheManager, key: String) async -> [T]? {
         guard let data = await cache.readData(for: .metadata, key: key) else { return nil }
-        let items: [T]? = autoreleasepool { try? JSONDecoder().decode([T].self, from: data) }
+        let items: [T]? = await Task.detached(priority: .utility) {
+            autoreleasepool { try? JSONDecoder().decode([T].self, from: data) }
+        }.value
         guard let items, !items.isEmpty else { return nil }
         return items
     }
 
-    private func writeCached<T: Encodable>(cache: CacheManager, key: String, value: T) async {
-        guard let data: Data = autoreleasepool(invoking: { try? JSONEncoder().encode(value) }) else { return }
+    private func writeCached<T: Encodable & Sendable>(cache: CacheManager, key: String, value: T) async {
+        let data: Data? = await Task.detached(priority: .utility) {
+            autoreleasepool { try? JSONEncoder().encode(value) }
+        }.value
+        guard let data else { return }
         _ = try? await cache.write(data: data, to: .metadata, key: key)
     }
 
     private func restorePlaylistsAndAlbums(cache: CacheManager) async {
-        if library.playlists.isEmpty,
-           let items: [PlaylistSummary] = await readCachedArray(cache: cache, key: Self.playlistsMetadataKey) {
+        let needPlaylists = library.playlists.isEmpty
+        let needRecent = library.recentAlbums.isEmpty
+        let needAlbums = library.albums.isEmpty
+        async let playlists: [PlaylistSummary]? = needPlaylists
+            ? readCachedArray(cache: cache, key: Self.playlistsMetadataKey) : nil
+        async let recent: [SubsonicAlbum]? = needRecent
+            ? readCachedArray(cache: cache, key: Self.recentAlbumsMetadataKey) : nil
+        async let albums: [SubsonicAlbum]? = needAlbums
+            ? readCachedArray(cache: cache, key: Self.albumsMetadataKey) : nil
+
+        if let items = await playlists, library.playlists.isEmpty {
             library.playlists = items
             library.playlistsLoaded = true
         }
-        if library.recentAlbums.isEmpty,
-           let items: [SubsonicAlbum] = await readCachedArray(cache: cache, key: Self.recentAlbumsMetadataKey) {
+        if let items = await recent, library.recentAlbums.isEmpty {
             library.recentAlbums = items
             library.recentAlbumsLoaded = true
         }
-        if library.albums.isEmpty,
-           let items: [SubsonicAlbum] = await readCachedArray(cache: cache, key: Self.albumsMetadataKey) {
+        if let items = await albums, library.albums.isEmpty {
             library.albums = items
             library.albumsLoaded = true
         }
     }
 
     private func restoreCatalogAndSongs(cache: CacheManager) async {
-        if library.artistIndexes.isEmpty,
-           let items: [ArtistIndex] = await readCachedArray(cache: cache, key: Self.artistsMetadataKey) {
+        let needArtists = library.artistIndexes.isEmpty
+        let needGenres = availableGenres.isEmpty
+        async let artists: [ArtistIndex]? = needArtists
+            ? readCachedArray(cache: cache, key: Self.artistsMetadataKey) : nil
+        async let genres: [Genre]? = needGenres
+            ? readCachedArray(cache: cache, key: Self.genresMetadataKey) : nil
+
+        if let items = await artists, library.artistIndexes.isEmpty {
             library.artistIndexes = items
             library.artistIndexesLoaded = true
         }
-        if availableGenres.isEmpty,
-           let items: [Genre] = await readCachedArray(cache: cache, key: Self.genresMetadataKey) {
+        if let items = await genres, availableGenres.isEmpty {
             availableGenres = items
         }
     }
 
     func restoreCachedSongsIfNeeded() async {
         guard library.songs.isEmpty, let cache else { return }
-        if let items: [SubsonicSong] = await readCachedArray(cache: cache, key: Self.songsMetadataKey) {
-            library.songs = items.uniqued()
+        guard let data = await cache.readData(for: .metadata, key: Self.songsMetadataKey) else { return }
+        let items: [SubsonicSong]? = await Task.detached(priority: .utility) {
+            autoreleasepool {
+                guard let decoded = try? JSONDecoder().decode([SubsonicSong].self, from: data),
+                      !decoded.isEmpty else { return nil }
+                return decoded.uniqued()
+            }
+        }.value
+        if let items, library.songs.isEmpty {
+            library.songs = items
             library.songsLoaded = true
         }
     }
 
     private func restoreHomeAndFavorites(cache: CacheManager) async {
-        if library.homeShelves.isEmpty,
-           let raw: [String: [SubsonicAlbum]] = await readCached(cache: cache, key: Self.homeShelvesMetadataKey),
-           !raw.isEmpty {
+        let needShelves = library.homeShelves.isEmpty
+        let needFavArtists = library.favoritesArtists.isEmpty
+        let needFavAlbums = library.favoritesAlbums.isEmpty
+        let needFavSongs = library.favoritesSongs.isEmpty
+        async let rawShelves: [String: [SubsonicAlbum]]? = needShelves
+            ? readCached(cache: cache, key: Self.homeShelvesMetadataKey) : nil
+        async let favArtists: [Artist]? = needFavArtists
+            ? readCachedArray(cache: cache, key: Self.favoritesArtistsMetadataKey) : nil
+        async let favAlbums: [SubsonicAlbum]? = needFavAlbums
+            ? readCachedArray(cache: cache, key: Self.favoritesAlbumsMetadataKey) : nil
+        async let favSongs: [SubsonicSong]? = needFavSongs
+            ? readCachedArray(cache: cache, key: Self.favoritesSongsMetadataKey) : nil
+
+        if let raw = await rawShelves, !raw.isEmpty, library.homeShelves.isEmpty {
             let mapped = raw.compactMap { rawType, albums in
                 AlbumListType(rawValue: rawType).map { ($0, albums) }
             }
@@ -86,17 +125,13 @@ extension AppState {
                 library.homeShelves = Dictionary(uniqueKeysWithValues: mapped)
             }
         }
-
-        if library.favoritesArtists.isEmpty,
-           let items: [Artist] = await readCachedArray(cache: cache, key: Self.favoritesArtistsMetadataKey) {
+        if let items = await favArtists, library.favoritesArtists.isEmpty {
             library.favoritesArtists = items
         }
-        if library.favoritesAlbums.isEmpty,
-           let items: [SubsonicAlbum] = await readCachedArray(cache: cache, key: Self.favoritesAlbumsMetadataKey) {
+        if let items = await favAlbums, library.favoritesAlbums.isEmpty {
             library.favoritesAlbums = items
         }
-        if library.favoritesSongs.isEmpty,
-           let items: [SubsonicSong] = await readCachedArray(cache: cache, key: Self.favoritesSongsMetadataKey) {
+        if let items = await favSongs, library.favoritesSongs.isEmpty {
             library.favoritesSongs = items
         }
     }
@@ -128,8 +163,12 @@ extension AppState {
 
     func persistSongsToDisk() async {
         guard let cache, !library.songs.isEmpty else { return }
-        let unique = library.songs.uniqued()
-        await writeCached(cache: cache, key: Self.songsMetadataKey, value: unique)
+        let snapshot = library.songs
+        let data: Data? = await Task.detached(priority: .utility) {
+            autoreleasepool { try? JSONEncoder().encode(snapshot.uniqued()) }
+        }.value
+        guard let data else { return }
+        _ = try? await cache.write(data: data, to: .metadata, key: Self.songsMetadataKey)
     }
 
     func persistHomeShelvesToDisk() async {
@@ -153,8 +192,10 @@ extension AppState {
 
     func warmupLibrary() async {
         guard client != nil, !isOfflineSession else { return }
+        let epoch = activeSessionEpoch
 
         await restoreLibraryFromDiskCache()
+        guard !Task.isCancelled, activeSessionEpoch == epoch else { return }
 
         let isConstrained = NetworkMonitor.shared.isConstrained || NetworkMonitor.shared.isExpensive
 
@@ -163,20 +204,21 @@ extension AppState {
                 await self.migrateLegacyLocalSmartPlaylists()
                 await self.refreshPlaylists()
             }
-            group.addTask { await self.warmupRecentAlbums() }
+            group.addTask { await self.warmupRecentAlbums(epoch: epoch) }
 
             if !isConstrained {
-                group.addTask { await self.warmupAlbums() }
-                group.addTask { await self.warmupArtists() }
-                group.addTask { await self.warmupGenres() }
+                group.addTask { await self.warmupAlbums(epoch: epoch) }
+                group.addTask { await self.warmupArtists(epoch: epoch) }
+                group.addTask { await self.warmupGenres(epoch: epoch) }
                 group.addTask { await self.syncStarredForOfflineCacheIfNeeded() }
             }
         }
     }
 
-    private func warmupRecentAlbums() async {
-        guard let client, !isOfflineSession else { return }
+    private func warmupRecentAlbums(epoch: UUID) async {
+        guard let client, !isOfflineSession, activeSessionEpoch == epoch else { return }
         if let fresh = try? await client.getAlbumList2(type: .newest, size: 48, offset: 0), !fresh.isEmpty {
+            guard !Task.isCancelled, activeSessionEpoch == epoch else { return }
             library.recentAlbums = fresh
             library.recentAlbumsLoaded = true
             library.recentAllLoaded = fresh.count < 48
@@ -184,9 +226,10 @@ extension AppState {
         }
     }
 
-    private func warmupAlbums() async {
-        guard let client, !isOfflineSession else { return }
+    private func warmupAlbums(epoch: UUID) async {
+        guard let client, !isOfflineSession, activeSessionEpoch == epoch else { return }
         if let fresh = try? await client.getAlbumList2(type: .alphabeticalByName, size: 48, offset: 0), !fresh.isEmpty {
+            guard !Task.isCancelled, activeSessionEpoch == epoch else { return }
             library.albums = fresh
             library.albumsLoaded = true
             library.albumsAllLoaded = fresh.count < 48
@@ -194,18 +237,20 @@ extension AppState {
         }
     }
 
-    private func warmupArtists() async {
-        guard let client, !isOfflineSession else { return }
+    private func warmupArtists(epoch: UUID) async {
+        guard let client, !isOfflineSession, activeSessionEpoch == epoch else { return }
         if let fresh = try? await client.getArtists(), !fresh.isEmpty {
+            guard !Task.isCancelled, activeSessionEpoch == epoch else { return }
             library.artistIndexes = fresh
             library.artistIndexesLoaded = true
             await persistArtistsToDisk()
         }
     }
 
-    private func warmupGenres() async {
-        guard let client, !isOfflineSession else { return }
+    private func warmupGenres(epoch: UUID) async {
+        guard let client, !isOfflineSession, activeSessionEpoch == epoch else { return }
         if let fresh = try? await client.getGenres(), !fresh.isEmpty {
+            guard !Task.isCancelled, activeSessionEpoch == epoch else { return }
             availableGenres = fresh
             await persistGenresToDisk()
         }

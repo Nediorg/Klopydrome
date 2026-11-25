@@ -13,20 +13,21 @@ struct PlayerLCDView: View {
     private var nowHovered: Bool { isContainerHovered || coverHovered || hoverScrubber || isScrubbing }
 
     var body: some View {
-        lcdBlock
+        let currentSong = app.player.displaySong
+        lcdBlock(song: currentSong)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .onHover { isContainerHovered = $0 }
             .contextMenu {
-                if let song = app.player.displaySong {
+                if let song = currentSong {
                     NowPlayingActionMenuItems(song: song)
                 }
             }
     }
 
-    private var lcdBlock: some View {
+    private func lcdBlock(song: SubsonicSong?) -> some View {
         ZStack {
-            lcdContent
+            lcdContent(song: song)
                 .frame(maxWidth: .infinity)
                 .frame(height: PlayerLCDMetrics.lcdHeight)
                 .background {
@@ -35,7 +36,7 @@ struct PlayerLCDView: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .overlay(alignment: .bottomLeading) {
-                    if app.player.displaySong != nil {
+                    if song != nil {
                         MinimalScrubber(
                             isLCDHovered: nowHovered,
                             onHover: { hoverScrubber = $0 },
@@ -57,9 +58,9 @@ struct PlayerLCDView: View {
                     }
                 }
                 .overlay(alignment: .topTrailing) {
-                    if app.player.displaySong != nil {
+                    if song != nil {
                         TopTrailingControlsView(
-                            song: app.player.displaySong,
+                            song: song,
                             nowHovered: nowHovered
                         )
                     }
@@ -74,89 +75,91 @@ struct PlayerLCDView: View {
         .frame(height: PlayerLCDMetrics.lcdHeight)
     }
 
-    private var lcdContent: some View {
+    private func lcdContent(song: SubsonicSong?) -> some View {
         ZStack(alignment: .leading) {
-            textColumn
+            textColumn(song: song)
 
-            coverButton
+            coverButton(song: song)
                 .frame(width: 42, height: 42, alignment: .leading)
         }
     }
 
-    private var coverButton: some View {
+    private func coverButton(song: SubsonicSong?) -> some View {
+        coverArtwork(song: song)
+            .frame(width: 42, height: 42)
+            .contentShape(Rectangle())
+            .onHover { hovered in
+                coverHovered = hovered
+                if hovered, let coverArt = song?.coverArt {
+                    MiniPlayerVariableBlurCache.shared.prewarmBlur(
+                        coverArt: coverArt,
+                        size: MiniPlayerPanelController.shared.userCompactSide
+                    )
+                }
+            }
+            .onTapGesture {
+                guard song != nil else { return }
+                MiniPlayerPanelController.shared.show(app: app)
+            }
+            .contextMenu {
+                if let song {
+                    NowPlayingActionMenuItems(song: song)
+                }
+            }
+            .animation(.snappy(duration: 0.15), value: coverHovered)
+            .help(song == nil ? "" : "Open MiniPlayer".localized)
+            .accessibilityLabel(song == nil
+                ? "Not Playing".localized : "Open MiniPlayer".localized)
+    }
+
+    private func coverArtwork(song: SubsonicSong?) -> some View {
         ZStack {
-            ZStack {
-                if let song = app.player.displaySong {
-                    CoverArtView(coverArt: song.coverArt, size: 42, cornerRadius: 0, shadow: false)
-                        .frame(width: 42, height: 42)
-                        .clipped()
-                        .allowsHitTesting(false)
-                } else {
-                    ZStack {
-                        Rectangle().fill(Color.primary.opacity(0.08))
-                        Image(systemName: "music.note")
-                            .foregroundStyle(.tertiary)
-                    }
+            if let song {
+                CoverArtView(coverArt: song.coverArt, size: 42, cornerRadius: 0, shadow: false)
                     .frame(width: 42, height: 42)
                     .clipped()
                     .allowsHitTesting(false)
+            } else {
+                ZStack {
+                    Rectangle().fill(Color.primary.opacity(0.08))
+                    Image(systemName: "music.note")
+                        .foregroundStyle(.tertiary)
                 }
+                .frame(width: 42, height: 42)
+                .clipped()
+                .allowsHitTesting(false)
             }
-            .frame(width: 42, height: 42)
-            .overlay {
-                if coverHovered, app.player.displaySong != nil {
-                    Rectangle().fill(.black.opacity(0.35))
-                        .transition(.opacity)
-                }
-            }
-            .overlay {
-                if coverHovered, app.player.displaySong != nil {
-                    Image(systemName: "pip")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .transition(.opacity)
-                }
-            }
-            .clipShape(
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 4,
-                    bottomLeadingRadius: 4,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: 0,
-                    style: .continuous
-                )
-            )
         }
         .frame(width: 42, height: 42)
-        .contentShape(Rectangle())
-        .onHover { hovered in
-            coverHovered = hovered
-            if hovered, let coverArt = app.player.displaySong?.coverArt {
-                MiniPlayerVariableBlurCache.shared.prewarmBlur(
-                    coverArt: coverArt,
-                    size: MiniPlayerPanelController.shared.userCompactSide
-                )
+        .overlay {
+            if coverHovered, song != nil {
+                Rectangle().fill(.black.opacity(0.35))
+                    .transition(.opacity)
             }
         }
-        .onTapGesture {
-            guard app.player.displaySong != nil else { return }
-            MiniPlayerPanelController.shared.show(app: app)
-        }
-        .contextMenu {
-            if let song = app.player.displaySong {
-                NowPlayingActionMenuItems(song: song)
+        .overlay {
+            if coverHovered, song != nil {
+                Image(systemName: "pip")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .transition(.opacity)
             }
         }
-        .animation(.snappy(duration: 0.15), value: coverHovered)
-        .help(app.player.displaySong == nil ? "" : "Open MiniPlayer".localized)
-        .accessibilityLabel(app.player.displaySong == nil
-            ? "Not Playing".localized : "Open MiniPlayer".localized)
+        .clipShape(
+            UnevenRoundedRectangle(
+                topLeadingRadius: 4,
+                bottomLeadingRadius: 4,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: 0,
+                style: .continuous
+            )
+        )
     }
 
-    private var textColumn: some View {
+    private func textColumn(song: SubsonicSong?) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             FadeTruncatedLabel(
-                text: app.player.displaySong?.displayTitle ?? "",
+                text: song?.displayTitle ?? "",
                 font: .system(size: 12, weight: .medium),
                 color: .primary,
                 isHovered: nowHovered,
@@ -164,7 +167,7 @@ struct PlayerLCDView: View {
             )
 
             FadeTruncatedLabel(
-                text: app.player.displaySong?.displaySubtitle ?? "",
+                text: song?.displaySubtitle ?? "",
                 font: .system(size: 12),
                 color: .secondary,
                 isHovered: nowHovered,
@@ -179,15 +182,15 @@ struct PlayerLCDView: View {
         .clipped()
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(app.player.displaySong.map { "\($0.displayTitle), \($0.displayArtist ?? "")" } ?? "Not Playing".localized)
+        .accessibilityLabel(song.map { "\($0.displayTitle), \($0.displayArtist ?? "")" } ?? "Not Playing".localized)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
-            if let song = app.player.displaySong {
+            if let song {
                 showGoToMenu(for: song, app: app)
             }
         }
         .onTapGesture {
-            if let song = app.player.displaySong {
+            if let song {
                 showGoToMenu(for: song, app: app)
             }
         }
@@ -281,6 +284,7 @@ struct DownloadsToolbarButton: View {
     var body: some View {
         Group {
             if app.hasDownloadContent {
+                let overallProgress = app.overallDownloadProgress
                 Button {
                     showDownloads.toggle()
                 } label: {
@@ -292,7 +296,7 @@ struct DownloadsToolbarButton: View {
                             ZStack(alignment: .leading) {
                                 Capsule()
                                     .fill(Color.secondary.opacity(0.25))
-                                if let progress = app.overallDownloadProgress {
+                                if let progress = overallProgress {
                                     Rectangle()
                                         .fill(AMColor.accent)
                                         .frame(width: geo.size.width * progress)
@@ -301,7 +305,7 @@ struct DownloadsToolbarButton: View {
                             .clipShape(Capsule())
                         }
                         .frame(height: 2)
-                        .opacity(app.overallDownloadProgress != nil ? 1 : 0)
+                        .opacity(overallProgress != nil ? 1 : 0)
                     }
                     .frame(width: 24, height: 30)
                     .hoverFill()

@@ -81,4 +81,31 @@ final class PlaylistDragDropAndSortTests: XCTestCase {
         }
         XCTAssertEqual(player.queue.map(\.id), ["q-1", "q-2", "q-0"])
     }
+
+    @MainActor
+    func testSongRowEquatableDetectsListVersionChange() {
+        let song = SubsonicSong(id: "s-1", title: "Track", album: "Alb", artist: "Art")
+        let rowV1 = SongRow(song: song, index: 0, listVersion: 1)
+        let rowV1Same = SongRow(song: song, index: 0, listVersion: 1)
+        let rowV2 = SongRow(song: song, index: 0, listVersion: 2)
+
+        XCTAssertEqual(rowV1, rowV1Same)
+        XCTAssertNotEqual(rowV1, rowV2)
+    }
+
+    @MainActor
+    func testArtistCoverArtLookupMatchesByIDAndName() {
+        let app = AppState()
+        app.downloadedSongs = [
+            SubsonicSong(id: "s1", title: "T", artist: "Alpha", coverArt: "cov-song", artistId: "ar-1")
+        ]
+        app.library.albums = [
+            SubsonicAlbum(id: "al1", title: "Alb", artist: "Beta", artistId: "ar-2", coverArt: "cov-album")
+        ]
+        let lookup = app.artistCoverArtLookup()
+        XCTAssertEqual(lookup.byID["ar-1"], "cov-song")
+        XCTAssertEqual(lookup.byName["alpha"], "cov-song")
+        XCTAssertEqual(lookup.byID["ar-2"], "cov-album")
+        XCTAssertEqual(lookup.byName["beta"], "cov-album")
+    }
 }

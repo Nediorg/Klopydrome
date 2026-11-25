@@ -133,8 +133,11 @@ extension Player {
 
     func pause() {
         cancelBufferingWatchdog()
-        remoteStreamRecoveryTask?.cancel()
-        remoteStreamRecoveryTask = nil
+        if let pending = remoteStreamRecoveryTask {
+            pending.cancel()
+            remoteStreamRecoveryTask = nil
+            remoteStreamRetryCount = max(0, remoteStreamRetryCount - 1)
+        }
         if engineKind == .mpv {
             mpvEngine.pause()
             if isCrossfading {

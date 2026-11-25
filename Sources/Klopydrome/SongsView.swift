@@ -25,6 +25,7 @@ struct SongsView: View {
         KeyPathComparator(\.title, order: .forward),
     ]
     @State private var processedSongs: [SubsonicSong] = []
+    @State private var listVersion = 0
     @State private var searchTask: Task<Void, Never>?
     @State private var reprocessTask: Task<Void, Never>?
     @State private var reprocessGeneration = 0
@@ -83,6 +84,7 @@ struct SongsView: View {
                     }
                 } else {
                     SongTable(songs: displaySongs,
+                              listVersion: listVersion,
                               sortOrder: $sortOrder,
                               columnCustomization: $columnCustomization)
                         .environment(app)
@@ -147,9 +149,11 @@ struct SongsView: View {
         if onlyFav { starredIDs = Set(base.filter { app.isStarred($0) }.map(\.id)) }
 
         reprocessTask?.cancel()
+        var snapshot: [SubsonicSong]? = base
         reprocessTask = Task.detached(priority: .userInitiated) {
-            guard !Task.isCancelled else { return }
-            let result = Self.compute(base, favoritesOnly: onlyFav, starredIDs: starredIDs,
+            guard !Task.isCancelled, let source = snapshot else { return }
+            snapshot = nil
+            let result = Self.compute(source, favoritesOnly: onlyFav, starredIDs: starredIDs,
                                       query: query, sortOrder: order)
             guard !Task.isCancelled else { return }
             await MainActor.run {
@@ -162,6 +166,7 @@ struct SongsView: View {
                     return
                 }
                 processedSongs = result
+                listVersion &+= 1
                 reprocessing = false
                 if reprocessDirty {
                     reprocessDirty = false
@@ -265,25 +270,33 @@ struct SongsView: View {
     private func loadIncremental(client: SubsonicClient) async {
         var seen = Set(songs.map(\.id))
         var offset = songs.count
+        var pendingBuffer: [SubsonicSong] = []
+        var lastFlushTime = Date.distantPast
         var lastReprocessTime = Date.distantPast
         while !Task.isCancelled {
             let batch: [SubsonicSong]
             do {
                 batch = try await client.search3(query: "", songCount: chunkSize, songOffset: offset).songs
             } catch {
+                flushPendingSongs(&pendingBuffer)
                 loadError = error.localizedDescription
                 break
             }
-            let added = appendBatch(batch, seen: &seen)
+            for song in batch where seen.insert(song.id).inserted {
+                pendingBuffer.append(song)
+            }
             let isFinal = batch.isEmpty || batch.count < chunkSize
+            let now = Date()
             if isFinal {
+                flushPendingSongs(&pendingBuffer)
                 app.library.songsLoaded = true
                 reprocess()
                 await app.persistSongsToDisk()
                 break
             }
-            if added {
-                let now = Date()
+            if !pendingBuffer.isEmpty && now.timeIntervalSince(lastFlushTime) >= 1.0 {
+                flushPendingSongs(&pendingBuffer)
+                lastFlushTime = now
                 if now.timeIntervalSince(lastReprocessTime) >= 2.5 {
                     lastReprocessTime = now
                     reprocess()
@@ -294,17 +307,10 @@ struct SongsView: View {
         }
     }
 
-    private func appendBatch(_ batch: [SubsonicSong], seen: inout Set<String>) -> Bool {
-        var newSongs: [SubsonicSong] = []
-        newSongs.reserveCapacity(batch.count)
-        var added = false
-        for song in batch where seen.insert(song.id).inserted {
-            newSongs.append(song)
-            added = true
-        }
-        if !newSongs.isEmpty {
-            app.library.songs.append(contentsOf: newSongs)
-        }
-        return added
+    private func flushPendingSongs(_ buffer: inout [SubsonicSong]) {
+        guard !buffer.isEmpty else { return }
+        app.library.songs.append(contentsOf: buffer)
+        buffer.removeAll(keepingCapacity: true)
+        listVersion &+= 1
     }
 }

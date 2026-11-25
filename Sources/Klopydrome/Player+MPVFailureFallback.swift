@@ -21,6 +21,7 @@ extension Player {
             isLoading = false
             hasReportedFailure = false
             lastError = nil
+            skipNextSubmissionScrobble = true
             onTrackEnded?()
             return
         }

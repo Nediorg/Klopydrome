@@ -71,8 +71,7 @@ extension AppState {
     func finishAutomaticPlaybackCache(_ completion: MPVPlaybackEngine.StreamRecordCompletion) async {
         let temporaryURL = completion.url
         guard let recording = consumeAutomaticPlaybackRecording(matching: temporaryURL),
-              let cache,
-              let fileSize = (try? temporaryURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else {
+              let cache else {
             try? FileManager.default.removeItem(at: temporaryURL)
             return
         }
@@ -88,10 +87,16 @@ extension AppState {
             }
         }
         let minBytes = AppState.minimumExpectedCacheBytes(for: recording.song)
-        guard fileSize >= minBytes, AudioFileValidator.isValidAudioFile(at: temporaryURL) else {
-            try? FileManager.default.removeItem(at: temporaryURL)
-            return
-        }
+        let isValid = await Task.detached(priority: .utility) {
+            guard let fileSize = (try? temporaryURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                  fileSize >= minBytes,
+                  AudioFileValidator.isValidAudioFile(at: temporaryURL) else {
+                try? FileManager.default.removeItem(at: temporaryURL)
+                return false
+            }
+            return true
+        }.value
+        guard isValid else { return }
 
         let key = CacheManager.streamKey(
             songId: recording.song.id,
@@ -111,16 +116,22 @@ extension AppState {
         if offlineRepository != nil && currentOfflineHost == host {
             return
         }
+        let epoch = activeSessionEpoch
         let repository: SwiftDataOfflineRepository?
-        if let onDisk = try? SwiftDataOfflineRepository.makeDefault(serverHost: host) {
+        if let onDisk = try? await SwiftDataOfflineRepository.makeDefaultAsync(serverHost: host) {
             repository = onDisk
         } else {
-            repository = try? SwiftDataOfflineRepository.makeInMemory()
+            repository = try? await SwiftDataOfflineRepository.makeInMemoryAsync()
         }
-        guard let repository else { return }
+        guard epoch == activeSessionEpoch, let repository else { return }
         self.offlineRepository = repository
         self.currentOfflineHost = host
-        self.offlineMutationStore = OfflineMutationStore(serverHost: host)
+        let expectedMutationURL = SwiftDataOfflineRepository.storeURL(forServer: host)
+            .deletingLastPathComponent()
+            .appendingPathComponent("offline_mutations.json")
+        if offlineMutationStore?.fileURL != expectedMutationURL {
+            self.offlineMutationStore = OfflineMutationStore(serverHost: host)
+        }
         let cacheRoot = CacheManager.root(forServer: host)
         await OfflineMigration.migrateIfNeeded(cacheRoot: cacheRoot, repository: repository)
     }
@@ -373,6 +384,24 @@ extension AppState {
         return sortedKeys.map { key in
             ArtistIndex(name: key, artist: grouped[key])
         }
+    }
+
+    func artistCoverArtLookup() -> (byID: [String: String], byName: [String: String]) {
+        var byID: [String: String] = [:]
+        var byName: [String: String] = [:]
+        for song in downloadedSongs {
+            guard let cover = song.coverArt, !cover.isEmpty else { continue }
+            if let id = song.artistId, byID[id] == nil { byID[id] = cover }
+            if let id = song.albumArtistId, byID[id] == nil { byID[id] = cover }
+            if let name = song.artist?.lowercased(), !name.isEmpty, byName[name] == nil { byName[name] = cover }
+            if let name = song.albumArtist?.lowercased(), !name.isEmpty, byName[name] == nil { byName[name] = cover }
+        }
+        for album in library.albums {
+            guard let cover = album.coverArt, !cover.isEmpty else { continue }
+            if let id = album.artistId, byID[id] == nil { byID[id] = cover }
+            if let name = album.artist?.lowercased(), !name.isEmpty, byName[name] == nil { byName[name] = cover }
+        }
+        return (byID, byName)
     }
 
     func coverArtForArtist(_ artist: Artist) -> String? {

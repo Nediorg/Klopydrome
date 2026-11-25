@@ -46,11 +46,7 @@ public enum SubsonicError: Error, LocalizedError, Equatable {
 
 public enum SubsonicDecodingContext {
     public static func describe(_ error: Error, from data: Data) -> String {
-        let detail = decodeDetail(for: error)
-        if let dataString = String(data: data, encoding: .utf8), dataString.count < 2000 {
-            return "\(detail) — body: \(dataString)"
-        }
-        return detail
+        decodeDetail(for: error)
     }
 
     private static func decodeDetail(for error: Error) -> String {

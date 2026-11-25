@@ -112,8 +112,9 @@ extension QueryOperator {
 
     private func recentDays(_ actual: QueryValue, _ expected: QueryValue?) -> Bool {
         guard let actualText = actual.text, let day = isoDay(actualText),
-              let days = expected?.number, days > 0 else { return false }
-        let cutoff = Calendar.current.date(byAdding: .day, value: -Int(days), to: Date()) ?? Date()
+              let days = expected?.number, days.isFinite, days > 0 else { return false }
+        let clampedDays = Int(min(days, 365_000))
+        let cutoff = Calendar.current.date(byAdding: .day, value: -clampedDays, to: Date()) ?? Date()
         let recent = day > cutoff
         return self == .inTheLast ? recent : !recent
     }

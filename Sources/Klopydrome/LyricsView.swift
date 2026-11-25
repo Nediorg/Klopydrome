@@ -5,6 +5,14 @@ struct LyricsView: View {
     private struct RenderState {
         let activeIndex: Int?
         let scrollDirection: Int
+        let playing: Bool
+        let motion: LyricsAnimationMotion
+        let blurEnabled: Bool
+        let wrapWidth: CGFloat
+    }
+
+    private final class LineFramesBox {
+        var frames: [Int: CGRect] = [:]
     }
 
     @Environment(AppState.self) var app
@@ -13,13 +21,14 @@ struct LyricsView: View {
     private var isBrowsing: Bool { !autoScrollEnabled || isUserScrolling }
     @State private var scrollTargetID: Int?
     @State private var lastFollowDate = Date.distantPast
-    @State private var lineFrames: [Int: CGRect] = [:]
+    @State private var lineFramesBox = LineFramesBox()
     @State private var scrollCoordinator: LyricsScrollAnimator.Coordinator?
     @State private var lyricRenderClock = LyricsRenderClock()
     @State private var clockActiveIndex: Int?
     @State private var scrollDirection: Int = 1
     @State private var seekGuardIndex: Int?
     @State private var seekGuardUntil = Date.distantPast
+    @State private var clockSyncGeneration = 0
     private let lyricSpacing: CGFloat = 4
     private let lyricHorizontalPadding: CGFloat = 40
     let syncStep: Double = 0.25
@@ -74,14 +83,21 @@ struct LyricsView: View {
     }
 
     private var syncedLyrics: some View {
-        let renderState = RenderState(
-            activeIndex: clockActiveIndex,
-            scrollDirection: scrollDirection
-        )
+        let playing = app.player.isPlaying && !app.player.isBuffering && !app.player.isLoading
+        let motion = app.serverConfig.effectiveLyricsAnimationMotion
+        let blurEnabled = app.serverConfig.effectiveLyricsBlurEnabled
+            && !ProcessInfo.processInfo.isLowPowerModeEnabled
         return GeometryReader { geo in
-            let lineWrapWidth = Self.lineWrapWidth(
-                viewportWidth: geo.size.width,
-                horizontalPadding: lyricHorizontalPadding
+            let renderState = RenderState(
+                activeIndex: clockActiveIndex,
+                scrollDirection: scrollDirection,
+                playing: playing,
+                motion: motion,
+                blurEnabled: blurEnabled,
+                wrapWidth: Self.lineWrapWidth(
+                    viewportWidth: geo.size.width,
+                    horizontalPadding: lyricHorizontalPadding
+                )
             )
             ScrollView {
                 VStack(spacing: lyricSpacing) {
@@ -93,9 +109,8 @@ struct LyricsView: View {
                         staggeredLyricLine(
                             line: app.lyrics.syncedLines[index],
                             index: index,
-                            words: app.lyrics.cachedDisplayWords(for: index),
-                            renderState: renderState,
-                            wrapWidth: lineWrapWidth
+                            displayInfo: app.lyrics.cachedLineDisplayInfo(for: index),
+                            renderState: renderState
                         )
                         .id(index)
                         .background(GeometryReader { lineGeo in
@@ -114,7 +129,7 @@ struct LyricsView: View {
                 .scrollTargetLayout()
                 .coordinateSpace(name: Self.lyricsScrollSpace)
                 .onPreferenceChange(LyricsLineFrameKey.self) { newFrames in
-                    lineFrames = newFrames
+                    lineFramesBox.frames = newFrames
                     scrollCoordinator?.lineFrames = newFrames
                     if scrollTargetID == nil, let index = clockActiveIndex {
                         follow(to: index)
@@ -132,7 +147,9 @@ struct LyricsView: View {
             }
             .scrollPosition(id: $scrollTargetID, anchor: .center)
             .scrollIndicators(.hidden)
-            .background { clockIndexDriver }
+            .task(id: boundaryTaskKey) {
+                await runLineBoundaryScheduler()
+            }
             .overlay(alignment: .bottom) {
                 if !autoScrollEnabled {
                     Button(action: resumeFollowing) {
@@ -172,7 +189,7 @@ struct LyricsView: View {
             }
             .onChange(of: scrollCoordinator) { _, coord in
                 guard let coord else { return }
-                coord.lineFrames = lineFrames
+                coord.lineFrames = lineFramesBox.frames
                 if autoScrollEnabled, let index = clockActiveIndex {
                     follow(to: index)
                 }
@@ -205,16 +222,11 @@ extension LyricsView {
     private func staggeredLyricLine(
         line: SyncedLine,
         index: Int,
-        words: [SyncedWord]?,
-        renderState: RenderState,
-        wrapWidth: CGFloat
+        displayInfo: LyricsStore.LineDisplayInfo,
+        renderState: RenderState
     ) -> some View {
         let text = line.value ?? ""
-        let motion = app.serverConfig.effectiveLyricsAnimationMotion
-        let blurEnabled = app.serverConfig.effectiveLyricsBlurEnabled
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let dist = index - (renderState.activeIndex ?? index)
-            let playing = app.player.isPlaying && !app.player.isBuffering && !app.player.isLoading
             LyricsPauseMarker(
                 progress: 0,
                 renderClock: lyricRenderClock,
@@ -222,43 +234,53 @@ extension LyricsView {
                 index: index,
                 activeLineIndex: renderState.activeIndex,
                 scrollDirection: renderState.scrollDirection,
-                lineDistance: dist,
+                lineDistance: index - (renderState.activeIndex ?? index),
                 isBrowsing: isBrowsing,
-                isPlaying: playing,
-                motion: motion,
-                blurEnabled: blurEnabled,
+                isPlaying: renderState.playing,
+                motion: renderState.motion,
+                blurEnabled: renderState.blurEnabled,
                 countdownEnabled: true
-            ) {
-                seekToLine(index)
-            }
+            ) { seekToLine(index) }
             .equatable()
             .id(index)
         } else {
-            let live = renderState.activeIndex == index
-            let playing = app.player.isPlaying && !app.player.isBuffering && !app.player.isLoading
-            let fontSize = app.serverConfig.effectiveLyricsFontSize
-            KaraokeLine(
-                text: text,
-                lineStart: line.start.map { $0 / 1000 },
-                currentTime: line.start.map { $0 / 1000 } ?? 0,
-                renderClock: lyricRenderClock,
-                state: lyricState(index: index, activeIndex: renderState.activeIndex),
+            karaokeLineRow(
+                line: line,
                 index: index,
-                activeLineIndex: renderState.activeIndex,
-                scrollDirection: renderState.scrollDirection,
-                words: words,
-                maxLayoutWidth: wrapWidth,
-                fillLive: live && playing,
-                isBrowsing: isBrowsing,
-                fontSize: fontSize,
-                motion: motion,
-                blurEnabled: blurEnabled
-            ) {
-                seekToLine(index)
-            }
-            .equatable()
-            .id(index)
+                displayInfo: displayInfo,
+                renderState: renderState
+            )
         }
+    }
+
+    private func karaokeLineRow(
+        line: SyncedLine,
+        index: Int,
+        displayInfo: LyricsStore.LineDisplayInfo,
+        renderState: RenderState
+    ) -> some View {
+        let lineStart = line.start.map { $0 / 1000 }
+        return KaraokeLine(
+            text: line.value ?? "",
+            lineStart: lineStart,
+            currentTime: lineStart ?? 0,
+            renderClock: lyricRenderClock,
+            state: lyricState(index: index, activeIndex: renderState.activeIndex),
+            index: index,
+            activeLineIndex: renderState.activeIndex,
+            scrollDirection: renderState.scrollDirection,
+            words: displayInfo.words,
+            precomputedReserveText: displayInfo.reserveText,
+            precomputedWordSync: displayInfo.wordSync,
+            maxLayoutWidth: renderState.wrapWidth,
+            fillLive: renderState.activeIndex == index && renderState.playing,
+            isBrowsing: isBrowsing,
+            fontSize: app.serverConfig.effectiveLyricsFontSize,
+            motion: renderState.motion,
+            blurEnabled: renderState.blurEnabled
+        ) { seekToLine(index) }
+        .equatable()
+        .id(index)
     }
 
     private func lineText(at index: Int?) -> String? {
@@ -270,9 +292,9 @@ extension LyricsView {
         lastFollowDate = Date.now
         guard let animator = scrollCoordinator,
               let scrollView = animator.scrollView,
-              let frame = animator.lineFrames[index] ?? lineFrames[index] else { return }
-        if animator.lineFrames.isEmpty && !lineFrames.isEmpty {
-            animator.lineFrames = lineFrames
+              let frame = animator.lineFrames[index] ?? lineFramesBox.frames[index] else { return }
+        if animator.lineFrames.isEmpty && !lineFramesBox.frames.isEmpty {
+            animator.lineFrames = lineFramesBox.frames
         }
         let viewport = scrollView.contentView.bounds.height
         let anchorY = viewport * 0.50
@@ -294,26 +316,34 @@ extension LyricsView {
         }
     }
 
-    private var clockIndexDriver: some View {
-        let paused = !app.player.isPlaying || app.player.isBuffering || app.player.isLoading
-        return TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: paused)) { _ in
-            let time = lyricRenderClock.currentTime
-            if !app.player.isBuffering && !app.player.isLoading {
-                let guardActive = seekGuardIndex != nil && Date.now < seekGuardUntil
-                let index: Int? = guardActive ? seekGuardIndex : app.lyrics.activeLineIndex(at: time)
-                Color.clear
-                    .onChange(of: guardActive) { _, active in
-                        if !active && seekGuardIndex != nil {
-                            seekGuardIndex = nil
-                        }
-                    }
-                    .onChange(of: index, initial: true) { _, newIndex in
-                        if newIndex != clockActiveIndex { clockActiveIndex = newIndex }
-                    }
+    private var boundaryTaskKey: String {
+        let playing = app.player.isPlaying && !app.player.isBuffering && !app.player.isLoading
+        return "\(app.lyrics.loadedForSongID ?? "")|\(playing)|\(clockSyncGeneration)"
+    }
+
+    private func runLineBoundaryScheduler() async {
+        while !Task.isCancelled {
+            guard app.player.isPlaying, !app.player.isBuffering, !app.player.isLoading else { return }
+            let now = Date.now
+            if let guardIndex = seekGuardIndex {
+                if now < seekGuardUntil {
+                    if clockActiveIndex != guardIndex { clockActiveIndex = guardIndex }
+                    let wait = max(0.015, seekGuardUntil.timeIntervalSince(now))
+                    try? await Task.sleep(for: .seconds(min(wait, 0.25)))
+                    continue
+                }
+                seekGuardIndex = nil
             }
+            let time = lyricRenderClock.currentTime
+            let index = app.lyrics.activeLineIndex(at: time)
+            if index != clockActiveIndex {
+                clockActiveIndex = index
+            }
+            guard let nextStart = app.lyrics.nextLineStart(after: time) else { return }
+            let rate = max(0.25, lyricRenderClock.currentRate)
+            let delay = max(0.015, min((nextStart - time) / rate, 0.35))
+            try? await Task.sleep(for: .seconds(delay))
         }
-        .frame(width: 0, height: 0)
-        .accessibilityHidden(true)
     }
 
     private func seekToLine(_ index: Int) {
@@ -330,6 +360,7 @@ extension LyricsView {
         seekGuardIndex = index
         seekGuardUntil = Date.now.addingTimeInterval(1)
         clockActiveIndex = index
+        clockSyncGeneration &+= 1
         autoScrollEnabled = true
         follow(to: index)
     }
@@ -350,11 +381,10 @@ extension LyricsView {
     }
 
     private var leadSeconds: Double {
-        if !app.lyrics.wordsByLine.isEmpty { return Self.richLineLead }
-        let hasInlineMarkers = app.lyrics.syncedLines.contains {
-            ($0.value ?? "").contains("<")
+        if !app.lyrics.wordsByLine.isEmpty || app.lyrics.hasInlineMarkers {
+            return Self.richLineLead
         }
-        return hasInlineMarkers ? Self.richLineLead : Self.lineLead
+        return Self.lineLead
     }
 
     private func synchronizeRenderClock() {
@@ -376,6 +406,9 @@ extension LyricsView {
         if let guardIndex = seekGuardIndex,
            Date.now < seekGuardUntil, index != guardIndex { return }
         seekGuardIndex = nil
-        if index != clockActiveIndex { clockActiveIndex = index }
+        if index != clockActiveIndex {
+            clockActiveIndex = index
+        }
+        clockSyncGeneration &+= 1
     }
 }

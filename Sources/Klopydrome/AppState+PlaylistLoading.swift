@@ -56,17 +56,25 @@ extension AppState {
     }
 
     private func loadOfflinePlaylistSession(for playlist: PlaylistSummary, existing: PlaylistLoadState?) {
-        Task {
-            if let cached = await self.offlinePlaylistDetail(for: playlist.id) {
-                await MainActor.run {
+        let id = playlist.id
+        let token = UUID()
+        let epoch = activeSessionEpoch
+        playlistLoadTokens[id] = token
+        playlistLoadTasks[id] = Task { [weak self] in
+            guard let self else { return }
+            let cached = await self.offlinePlaylistDetail(for: id)
+            await MainActor.run {
+                guard self.activeSessionEpoch == epoch,
+                      self.playlistLoadTokens[id] == token,
+                      !Task.isCancelled else { return }
+                if let cached {
                     self.installCompletedPlaylist(cached, for: playlist)
-                }
-            } else if self.playlistLoadStates[playlist.id] == nil {
-                await MainActor.run {
+                } else if self.playlistLoadStates[id] == nil {
                     var state = PlaylistLoadState(summary: playlist, existing: existing)
                     state.isLoading = false
-                    self.playlistLoadStates[playlist.id] = state
+                    self.playlistLoadStates[id] = state
                 }
+                self.playlistLoadTasks[id] = nil
             }
         }
     }

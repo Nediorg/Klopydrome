@@ -81,6 +81,7 @@ extension AppState {
         profileID: UUID? = nil,
         mutationFlushPolicy: MutationFlushPolicy = .none
     ) async throws {
+        let epoch = advanceSessionEpoch()
         let wasOffline = connectionState.isOfflineSession
         if !connectionState.isConnecting && !connectionState.isReconnecting {
             updateConnectionState(.connecting(attempt: 1))
@@ -95,7 +96,9 @@ extension AppState {
             )
             let probeClient = SubsonicClient(config: config)
             try await probeClient.pingProbe(timeout: 6)
+            guard epoch == activeSessionEpoch else { throw CancellationError() }
             _ = try? await probeClient.getOpenSubsonicExtensions()
+            guard epoch == activeSessionEpoch else { throw CancellationError() }
 
             await applySuccessfulConnection(
                 client: probeClient,
@@ -106,9 +109,11 @@ extension AppState {
                 profileName: profileName,
                 profileID: profileID,
                 wasOffline: wasOffline,
-                mutationFlushPolicy: mutationFlushPolicy
+                mutationFlushPolicy: mutationFlushPolicy,
+                epoch: epoch
             )
         } catch {
+            guard epoch == activeSessionEpoch else { throw error }
             connectionError = error.localizedDescription
             if !wasOffline {
                 self.client = nil
@@ -176,8 +181,10 @@ extension AppState {
         profileName: String? = nil,
         profileID: UUID? = nil,
         wasOffline: Bool = false,
-        mutationFlushPolicy: MutationFlushPolicy = .none
+        mutationFlushPolicy: MutationFlushPolicy = .none,
+        epoch: UUID
     ) async {
+        guard epoch == activeSessionEpoch else { return }
         stopReconnectLoop()
         healthTracker.reset()
 
@@ -207,15 +214,10 @@ extension AppState {
         attachHealthHooks(to: client, navidrome: newNavidrome)
         updateConnectionState(.online)
         await setupOfflineRepository(host: profile.storageKey)
+        guard epoch == activeSessionEpoch else { return }
 
-        switch mutationFlushPolicy {
-        case .none:
-            break
-        case .silent:
-            await flushOfflineMutations(promptUser: false)
-        case .prompt(let context):
-            await flushOfflineMutations(promptUser: true, context: context)
-        }
+        await flushMutationsIfNeeded(policy: mutationFlushPolicy)
+        guard epoch == activeSessionEpoch else { return }
 
         CoverArtStore.shared.configure(
             client: client,
@@ -225,14 +227,26 @@ extension AppState {
         )
         CoverArtStore.shared.invalidateFailedKeys()
 
-        await resetLibraryForConnection(newCache: newCache)
+        await resetLibraryForConnection(newCache: newCache, epoch: epoch)
+        guard epoch == activeSessionEpoch else { return }
         await setupConnectionSession(
             client: client,
             config: config,
             profile: profile,
             newCache: newCache,
-            wasOffline: wasOffline
+            epoch: epoch
         )
+    }
+
+    private func flushMutationsIfNeeded(policy: MutationFlushPolicy) async {
+        switch policy {
+        case .none:
+            break
+        case .silent:
+            await flushOfflineMutations(promptUser: false)
+        case .prompt(let context):
+            await flushOfflineMutations(promptUser: true, context: context)
+        }
     }
 
     private func setupConnectionSession(
@@ -240,8 +254,9 @@ extension AppState {
         config: SubsonicConfig,
         profile: ServerProfile,
         newCache: CacheManager,
-        wasOffline: Bool = false
+        epoch: UUID
     ) async {
+        guard epoch == activeSessionEpoch else { return }
         self.smartPlaylistEngine = SmartPlaylistEngine(
             repo: CachedLibraryRepo(
                 client: client,
@@ -249,19 +264,23 @@ extension AppState {
                 localSongs: { [weak self] in self?.library.songs ?? [] }
             )
         )
+        loadFollowedPlaylists()
+        lyrics.configureStorageScope(profile.storageKey)
         resetCacheState()
         await seedCachedStreamKeys()
+        guard epoch == activeSessionEpoch else { return }
         await restoreOfflineCatalog()
+        guard epoch == activeSessionEpoch else { return }
         await applyCacheLimits()
+        guard epoch == activeSessionEpoch else { return }
         self.connectionError = nil
         persist()
         persistSessionCredentials(profile: profile, password: config.password)
         if queuePersistenceEnabled {
             await restoreQueueFromServer()
+            guard epoch == activeSessionEpoch else { return }
         }
-        if wasOffline {
-            sessionGeneration += 1
-        }
+        sessionGeneration += 1
         warmupTask = Task(priority: .utility) { [weak self] in
             await self?.warmupLibrary()
         }
@@ -275,13 +294,13 @@ extension AppState {
     private func persistSessionCredentials(profile: ServerProfile, password: String) {
         if !didReadKeychainPassword || cachedKeychainPassword != password {
             try? KeychainStore.save(password: password, account: profile.keychainAccount)
-            try? KeychainStore.save(password: password, account: profile.username)
         }
         cachedKeychainPassword = password
         didReadKeychainPassword = true
     }
 
-    private func resetLibraryForConnection(newCache: CacheManager) async {
+    private func resetLibraryForConnection(newCache: CacheManager, epoch: UUID) async {
+        guard epoch == activeSessionEpoch else { return }
         cancelPlaylistLoads()
         library = LibraryCache()
         withMutation(keyPath: \.starOverrides) { starOverrides = [:] }
@@ -292,6 +311,7 @@ extension AppState {
     }
 
     func disconnect() {
+        advanceSessionEpoch()
         stopReconnectLoop()
         teardownActiveSession()
         serverConfig.url = ""

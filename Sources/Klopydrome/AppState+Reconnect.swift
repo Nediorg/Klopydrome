@@ -56,16 +56,22 @@ extension AppState {
         }
 
         if let client {
+            let epoch = activeSessionEpoch
             do {
                 try await client.pingProbe(timeout: 5)
+                guard epoch == activeSessionEpoch else { return }
+                _ = healthTracker.record(.success, currentState: connectionState)
+                connectionError = nil
                 CoverArtStore.shared.invalidateFailedKeys()
                 NotificationCenter.default.post(name: .foregroundRefreshRequested, object: nil)
                 await flushOfflineMutations(promptUser: false)
+                guard epoch == activeSessionEpoch else { return }
                 if !isProcessingDownloadQueue,
                    activeDownloadTasks.contains(where: { $0.state == .waitingForNetwork || $0.state == .queued }) {
                     processDownloadQueue()
                 }
             } catch {
+                guard epoch == activeSessionEpoch else { return }
                 let kind = TransportErrorClassifier.classify(error)
                 let reason = healthTracker.recordProbeFailure(kind: kind, message: error.localizedDescription)
                 await enterDegradedMode(reason: reason)

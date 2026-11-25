@@ -8,12 +8,14 @@ extension Player {
     }
 
     var displaySong: SubsonicSong? {
-        guard isCrossfading,
-              let successorID = activeCrossfade?.successorID,
-              let successor = queue.first(where: { $0.id == successorID }) else {
+        guard isCrossfading, let successorID = activeCrossfade?.successorID else {
             return currentSong
         }
-        return successor
+        let nextIndex = currentIndex + 1
+        if queue.indices.contains(nextIndex), queue[nextIndex].id == successorID {
+            return queue[nextIndex]
+        }
+        return queue.first(where: { $0.id == successorID }) ?? currentSong
     }
 
     var hasQueue: Bool { !queue.isEmpty }

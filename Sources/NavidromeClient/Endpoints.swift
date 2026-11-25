@@ -179,19 +179,14 @@ public extension SubsonicClient {
     }
 
     func getPlaylistChunked(id: String, chunkSize: Int = 200) -> AsyncThrowingStream<PlaylistChunk, Error> {
-        AsyncThrowingStream { continuation in
+        AsyncThrowingStream(bufferingPolicy: .bufferingOldest(16)) { continuation in
             let task = Task {
                 do {
                     let data = try await requestData(
                         endpoint: "getPlaylist",
-                        params: [URLQueryItem(name: "id", value: id)])
-                    let envelope = try JSONDecoder().decode(SubsonicResponse.self, from: data).subsonicResponse
-                    guard envelope.status == "ok" else {
-                        if let error = envelope.error {
-                            throw SubsonicError.server(code: error.code, message: error.message)
-                        }
-                        throw SubsonicError.server(code: 0, message: "Server returned status '\(envelope.status)'.")
-                    }
+                        params: [URLQueryItem(name: "id", value: id)],
+                        reportSuccess: false)
+                    let envelope = try decodeAndReportEnvelope(from: data)
                     guard let playlist = envelope.playlist else {
                         continuation.finish()
                         return

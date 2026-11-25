@@ -30,7 +30,8 @@ struct CompactSongsSection: View {
     private let maxCarouselColumns = 10
 
     private var carouselColumns: [[CompactSongItem]] {
-        Array(CompactSongItem.columns(from: songs).prefix(maxCarouselColumns))
+        let limit = min(songs.count, maxCarouselColumns * 3)
+        return CompactSongItem.columns(from: Array(songs.prefix(limit)))
     }
 
     private var canExpand: Bool {
@@ -86,11 +87,12 @@ struct CompactSongsSection: View {
     }
 
     private var collapsedCarousel: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 16) {
-                ForEach(Array(carouselColumns.enumerated()), id: \.offset) { _, colItems in
+        let cols = carouselColumns
+        return ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 16) {
+                ForEach(0..<cols.count, id: \.self) { colIndex in
                     CompactSongColumn(
-                        items: colItems,
+                        items: cols[colIndex],
                         allSongs: songs,
                         subtitle: subtitle
                     )
@@ -194,8 +196,9 @@ struct CompactSongColumn: View {
 
     var body: some View {
         let currentID = app.player.currentSong?.id
-        VStack(spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.globalIndex) { offset, item in
+        LazyVStack(spacing: 0) {
+            ForEach(0..<items.count, id: \.self) { offset in
+                let item = items[offset]
                 CompactSongRow(
                     song: item.song,
                     subtitle: subtitle?(item.song),
@@ -226,7 +229,6 @@ struct CompactSongRow: View {
 
     @Environment(AppState.self) private var app
     @State private var hovering = false
-    @State private var isInside = false
 
     private var isPlaying: Bool { isCurrent && app.player.isPlaying }
 
@@ -330,29 +332,12 @@ struct CompactSongRow: View {
         )
         .onTapGesture(count: 2) { onPlay() }
         .onHover { inside in
-            isInside = inside
-            if inside {
-                if !ScrollGate.shared.isScrolling {
-                    hovering = true
-                }
-            } else {
-                if hovering {
-                    hovering = false
-                }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: ScrollGate.scrollDidStart)) { _ in
-            if hovering {
-                hovering = false
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: ScrollGate.scrollDidEnd)) { _ in
-            if isInside && !hovering {
-                hovering = true
+            let next = inside && !ScrollGate.shared.isScrolling
+            if hovering != next {
+                hovering = next
             }
         }
         .onDisappear {
-            isInside = false
             hovering = false
         }
         .animation(.snappy(duration: 0.12), value: hovering)

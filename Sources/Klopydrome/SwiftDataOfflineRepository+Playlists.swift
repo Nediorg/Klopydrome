@@ -143,15 +143,9 @@ extension SwiftDataOfflineRepository {
 
     private func resolvePlaylistDownloadedTracks(for songIDs: Set<String>) throws -> [String: OfflineTrack] {
         guard !songIDs.isEmpty else { return [:] }
-        let totalDownloaded = (try? modelContext.fetchCount(
-            FetchDescriptor<OfflineTrack>(predicate: #Predicate { $0.isDownloaded })
-        )) ?? 0
-        guard totalDownloaded > 0 else { return [:] }
-
         var downloadedByID: [String: OfflineTrack] = [:]
-        let desc = FetchDescriptor<OfflineTrack>(predicate: #Predicate { $0.isDownloaded })
-        let tracks = (try? modelContext.fetch(desc)) ?? []
-        for track in tracks where songIDs.contains(track.id) {
+        let tracks = (try? fetchDownloadedTracks(matchingIDs: songIDs)) ?? []
+        for track in tracks {
             downloadedByID[track.id] = track
         }
         return downloadedByID
@@ -196,26 +190,33 @@ extension SwiftDataOfflineRepository {
         return playlists.map { mapPlaylistToSummary($0) }
     }
 
+    private struct TrackIDOnly: Decodable {
+        let id: String
+    }
+
     public func fetchPlaylists(
         matchingDownloadedTrackIDs downloadedIDs: Set<String>
     ) async throws -> [PlaylistSummary] {
+        guard !downloadedIDs.isEmpty else { return [] }
         let desc = FetchDescriptor<OfflinePlaylist>(
             sortBy: [SortDescriptor(\.name, order: .forward)]
         )
         let playlists = try modelContext.fetch(desc)
+        let decoder = JSONDecoder()
         return playlists.compactMap { playlist in
-            let hasMatchingTrack: Bool
-            if let data = playlist.tracksSummaryData,
-               let summarySongs = try? JSONDecoder().decode([SubsonicSong].self, from: data) {
-                hasMatchingTrack = summarySongs.contains { downloadedIDs.contains($0.id) }
-            } else {
-                hasMatchingTrack = playlist.entries.contains { entry in
-                    guard let id = entry.trackID ?? entry.track?.id else { return false }
-                    return downloadedIDs.contains(id)
-                }
+            let entryMatch = playlist.entries.contains { entry in
+                guard let id = entry.trackID ?? entry.track?.id else { return false }
+                return downloadedIDs.contains(id)
             }
-            guard hasMatchingTrack else { return nil }
-            return mapPlaylistToSummary(playlist)
+            if entryMatch {
+                return mapPlaylistToSummary(playlist)
+            }
+            if let data = playlist.tracksSummaryData,
+               let summaryIDs = try? decoder.decode([TrackIDOnly].self, from: data),
+               summaryIDs.contains(where: { downloadedIDs.contains($0.id) }) {
+                return mapPlaylistToSummary(playlist)
+            }
+            return nil
         }
     }
 

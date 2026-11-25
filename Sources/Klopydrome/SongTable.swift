@@ -112,6 +112,7 @@ enum SongColumn: String, CaseIterable, Hashable, Identifiable {
 
 struct SongTable: View {
     let songs: [SubsonicSong]
+    var listVersion: Int = 0
     @Binding var sortOrder: [KeyPathComparator<SubsonicSong>]
     @Binding var columnCustomization: TableColumnCustomization<SubsonicSong>
 
@@ -133,11 +134,9 @@ struct SongTable: View {
     }
 
     var body: some View {
-        let currentSongID = app.player.currentSong?.id
-
         Table(of: SubsonicSong.self, selection: $selection, sortOrder: $sortOrder,
               columnCustomization: $columnCustomization) {
-            firstColumns(currentSongID: currentSongID)
+            firstColumns()
             secondColumns()
         } rows: {
             ForEach(displayedSongs) { song in
@@ -145,7 +144,10 @@ struct SongTable: View {
                     .draggable(dragPayload(for: song))
             }
         }
-        .onChange(of: songs) {
+        .onChange(of: listVersion) {
+            hoverManager.reset()
+        }
+        .onChange(of: songs.count) {
             hoverManager.reset()
         }
         .onChange(of: sortOrder) {
@@ -184,8 +186,8 @@ struct SongTable: View {
     }
 
     @TableColumnBuilder<SubsonicSong, KeyPathComparator<SubsonicSong>>
-    private func firstColumns(currentSongID: SubsonicSong.ID?) -> some TableColumnContent<SubsonicSong, KeyPathComparator<SubsonicSong>> {
-        titleColumn(currentSongID: currentSongID)
+    private func firstColumns() -> some TableColumnContent<SubsonicSong, KeyPathComparator<SubsonicSong>> {
+        titleColumn()
         cloudColumn()
         numericColumn(.duration) { $0.duration.map { Player.format(seconds: Double($0)) } ?? "" }
         textColumn(.artist) { $0.artist ?? "" }
@@ -206,16 +208,13 @@ struct SongTable: View {
     }
 
     @TableColumnBuilder<SubsonicSong, KeyPathComparator<SubsonicSong>>
-    private func titleColumn(
-        currentSongID: SubsonicSong.ID?
-    ) -> some TableColumnContent<SubsonicSong, KeyPathComparator<SubsonicSong>> {
+    private func titleColumn() -> some TableColumnContent<SubsonicSong, KeyPathComparator<SubsonicSong>> {
         let column = SongColumn.title
         TableColumn(column.headerText, sortUsing: column.comparator) { (song: SubsonicSong) in
             TitleColumnCell(
                 song: song,
                 app: app,
-                hoverState: hoverManager.state(for: song.id),
-                isCurrent: song.id == currentSongID
+                hoverState: hoverManager.state(for: song.id)
             )
         }
         .width(min: column.minWidth, ideal: column.idealWidth, max: column.maxWidth)
@@ -318,7 +317,8 @@ private struct TitleColumnCell: View {
     let song: SubsonicSong
     let app: AppState
     let hoverState: RowHoverState
-    let isCurrent: Bool
+
+    private var isCurrent: Bool { app.player.currentSong?.id == song.id }
 
     var body: some View {
         HStack(spacing: 6) {

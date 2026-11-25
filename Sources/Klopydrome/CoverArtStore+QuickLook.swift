@@ -35,6 +35,7 @@ extension CoverArtStore {
     }()
 
     static let quickLookCandidateSizes = [1000, 720, 1200, 2048, 0, 750, 500, 360, 240, 200, 160, 80]
+    private static let maxTempCoverFiles = 20
 
     func cachedQuickLookFileURL(coverArt: String?, displayPixels: Int = 1000) -> URL? {
         guard let coverArt, !coverArt.isEmpty, let cache else { return nil }
@@ -54,6 +55,7 @@ extension CoverArtStore {
             if FileManager.default.fileExists(atPath: sourceURL.path),
                let size = (try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize), size > 0 {
                 if copyToTemp(from: sourceURL, to: targetURL) {
+                    Self.scheduleTempCoverPrune(keeping: targetURL)
                     return targetURL
                 }
             }
@@ -62,6 +64,7 @@ extension CoverArtStore {
         if let image = anyCachedImage(coverArt: coverArt, preferredDisplayPixels: displayPixels),
            let jpegData = Self.encodeJPEG(image: image) {
             try? jpegData.write(to: targetURL, options: .atomic)
+            Self.scheduleTempCoverPrune(keeping: targetURL)
             return targetURL
         }
 
@@ -77,15 +80,20 @@ extension CoverArtStore {
     func quickLookFileURL(coverArt: String?, displayPixels: Int) async -> URL? {
         guard let coverArt, !coverArt.isEmpty else { return nil }
 
-        if let cached = cachedQuickLookFileURL(coverArt: coverArt, displayPixels: displayPixels) {
-            return cached
+        let existing = await Task.detached(priority: .userInitiated) { [weak self] in
+            self?.cachedQuickLookFileURL(coverArt: coverArt, displayPixels: displayPixels)
+        }.value
+        if let existing {
+            return existing
         }
 
         return await optimizedCoverFileURL(coverArt: coverArt, displayPixels: displayPixels)
     }
 
     func cachedThumbnailFileURL(coverArt: String?, displayPixels: Int) async -> URL? {
-        cachedQuickLookFileURL(coverArt: coverArt, displayPixels: displayPixels)
+        await Task.detached(priority: .userInitiated) { [weak self] in
+            self?.cachedQuickLookFileURL(coverArt: coverArt, displayPixels: displayPixels)
+        }.value
     }
 
     func fullCoverFileURL(coverArt: String?) async -> URL? {
@@ -94,29 +102,68 @@ extension CoverArtStore {
         let sourceURL = cache.fileURL(for: .covers, key: fullKey)
         let targetURL = Self.tempCoversDirectory.appendingPathComponent("cover-\(coverArt)-full.jpg")
 
-        if FileManager.default.fileExists(atPath: sourceURL.path),
-           let size = (try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize), size > 0 {
-            if copyToTemp(from: sourceURL, to: targetURL) {
-                return targetURL
+        let copiedExisting = await Task.detached(priority: .utility) { [weak self] () -> URL? in
+            guard let self,
+                  FileManager.default.fileExists(atPath: sourceURL.path),
+                  let size = (try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize),
+                  size > 0,
+                  self.copyToTemp(from: sourceURL, to: targetURL) else {
+                return nil
             }
+            Self.pruneTempCoversIfNeeded(keeping: targetURL)
+            return targetURL
+        }.value
+        if let copiedExisting {
+            return copiedExisting
         }
 
         let outcome = await resolveCover(coverArt: coverArt, size: nil)
-        if case .image = outcome,
-           FileManager.default.fileExists(atPath: sourceURL.path) {
-            if copyToTemp(from: sourceURL, to: targetURL) {
-                return targetURL
+        guard case .image = outcome else { return nil }
+        return await Task.detached(priority: .utility) { [weak self] () -> URL? in
+            guard let self,
+                  FileManager.default.fileExists(atPath: sourceURL.path),
+                  self.copyToTemp(from: sourceURL, to: targetURL) else {
+                return nil
             }
-        }
-
-        return nil
+            Self.pruneTempCoversIfNeeded(keeping: targetURL)
+            return targetURL
+        }.value
     }
 
     private func optimizedCoverFileURL(coverArt: String, displayPixels: Int) async -> URL? {
         let targetSize = max(displayPixels, 1000)
         _ = await resolveCover(coverArt: coverArt, size: targetSize)
 
-        return cachedQuickLookFileURL(coverArt: coverArt, displayPixels: displayPixels)
+        return await Task.detached(priority: .userInitiated) { [weak self] in
+            self?.cachedQuickLookFileURL(coverArt: coverArt, displayPixels: displayPixels)
+        }.value
+    }
+
+    private static func scheduleTempCoverPrune(keeping keepURL: URL) {
+        Task.detached(priority: .utility) {
+            Self.pruneTempCoversIfNeeded(keeping: keepURL)
+        }
+    }
+
+    private static func pruneTempCoversIfNeeded(keeping keepURL: URL) {
+        let fm = FileManager.default
+        let dir = tempCoversDirectory
+        guard let files = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ), files.count > maxTempCoverFiles else { return }
+
+        let sorted = files.sorted { lhs, rhs in
+            let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return lDate < rDate
+        }
+        var remaining = sorted.count
+        for file in sorted where remaining > maxTempCoverFiles {
+            if file.standardizedFileURL == keepURL.standardizedFileURL { continue }
+            try? fm.removeItem(at: file)
+            remaining -= 1
+        }
     }
 
     private func copyToTemp(from sourceURL: URL, to targetURL: URL) -> Bool {

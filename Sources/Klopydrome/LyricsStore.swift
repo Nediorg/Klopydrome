@@ -5,25 +5,52 @@ import Observation
 @MainActor
 @Observable
 final class LyricsStore {
+    struct LineDisplayInfo {
+        let words: [SyncedWord]
+        let reserveText: String
+        let wordSync: Bool
+    }
+
     var syncedLines: [SyncedLine] = [] {
         didSet {
             rebuildTimedIndex()
             displayWordsCache = [:]
+            lineDisplayInfoCache = [:]
         }
     }
     var wordsByLine: [Int: [SyncedWord]] = [:] {
-        didSet { displayWordsCache = [:] }
+        didSet {
+            displayWordsCache = [:]
+            lineDisplayInfoCache = [:]
+        }
     }
     @ObservationIgnored private var displayWordsCache: [Int: [SyncedWord]] = [:]
+    @ObservationIgnored private var lineDisplayInfoCache: [Int: LineDisplayInfo] = [:]
+    @ObservationIgnored private(set) var hasInlineMarkers = false
     var plainText: String?
     var isLoading = false
     var loadedForSongID: String?
 
     private static let timeOffsetKey = "lyricTimeOffsets"
     private static let timeRateKey = "lyricTimeRates"
+    @ObservationIgnored private var storageScope: String?
+    @ObservationIgnored private var isLoadingPreferences = false
+
+    private var activeTimeOffsetKey: String {
+        guard let storageScope, !storageScope.isEmpty else { return Self.timeOffsetKey }
+        return "\(Self.timeOffsetKey).\(storageScope)"
+    }
+
+    private var activeTimeRateKey: String {
+        guard let storageScope, !storageScope.isEmpty else { return Self.timeRateKey }
+        return "\(Self.timeRateKey).\(storageScope)"
+    }
 
     var timeOffsets: [String: Double] = [:] {
-        didSet { UserDefaults.standard.set(timeOffsets, forKey: Self.timeOffsetKey) }
+        didSet {
+            guard !isLoadingPreferences else { return }
+            UserDefaults.standard.set(timeOffsets, forKey: activeTimeOffsetKey)
+        }
     }
 
     var timeOffsetSeconds: Double {
@@ -32,7 +59,10 @@ final class LyricsStore {
     }
 
     var timeRates: [String: Double] = [:] {
-        didSet { UserDefaults.standard.set(timeRates, forKey: Self.timeRateKey) }
+        didSet {
+            guard !isLoadingPreferences else { return }
+            UserDefaults.standard.set(timeRates, forKey: activeTimeRateKey)
+        }
     }
 
     var timeRate: Double {
@@ -41,8 +71,7 @@ final class LyricsStore {
     }
 
     init() {
-        timeOffsets = UserDefaults.standard.dictionary(forKey: Self.timeOffsetKey) as? [String: Double] ?? [:]
-        timeRates = UserDefaults.standard.dictionary(forKey: Self.timeRateKey) as? [String: Double] ?? [:]
+        loadTimingPreferences()
     }
 
     static func shouldApplyLoadResult(
@@ -271,6 +300,10 @@ final class LyricsStore {
         return words
     }
 
+    @ObservationIgnored private var timedLineIndex: [(idx: Int, start: Double)] = []
+}
+
+extension LyricsStore {
     func cachedDisplayWords(for index: Int) -> [SyncedWord] {
         if let hit = displayWordsCache[index] { return hit }
         let words: [SyncedWord]
@@ -286,13 +319,43 @@ final class LyricsStore {
         return words
     }
 
-    private var timedLineIndex: [(idx: Int, start: Double)] = []
+    func cachedLineDisplayInfo(for index: Int) -> LineDisplayInfo {
+        if let hit = lineDisplayInfoCache[index] { return hit }
+        let text = syncedLines.indices.contains(index) ? (syncedLines[index].value ?? "") : ""
+        let words = cachedDisplayWords(for: index)
+        let markers = text.contains("<")
+        let joined = words.map(\.text).joined()
+        let reserve = markers ? joined : text
+        let wordSync = words.count > 1 && joined == reserve
+        let info = LineDisplayInfo(words: words, reserveText: reserve, wordSync: wordSync)
+        lineDisplayInfoCache[index] = info
+        return info
+    }
 
-    private func rebuildTimedIndex() {
+    func rebuildTimedIndex() {
         timedLineIndex = syncedLines.enumerated().compactMap { idx, line in
             guard let start = line.start else { return nil }
             return (idx, start)
         }
+        hasInlineMarkers = syncedLines.contains { ($0.value ?? "").contains("<") }
+    }
+
+    func nextLineStart(after time: Double) -> Double? {
+        guard !timedLineIndex.isEmpty else { return nil }
+        let milliseconds = time * 1000
+        var low = 0
+        var high = timedLineIndex.count - 1
+        var answer: Double?
+        while low <= high {
+            let mid = (low + high) / 2
+            if timedLineIndex[mid].start > milliseconds {
+                answer = timedLineIndex[mid].start / 1000
+                high = mid - 1
+            } else {
+                low = mid + 1
+            }
+        }
+        return answer
     }
 
     func activeLineIndex(at time: Double) -> Int? {
@@ -319,5 +382,34 @@ final class LyricsStore {
         plainText = nil
         loadedForSongID = nil
         isLoading = false
+    }
+}
+
+extension LyricsStore {
+    func configureStorageScope(_ scope: String?) {
+        let normalized = scope?.isEmpty == false ? scope : nil
+        guard storageScope != normalized else { return }
+        storageScope = normalized
+        loadTimingPreferences()
+    }
+
+    func loadTimingPreferences() {
+        isLoadingPreferences = true
+        defer { isLoadingPreferences = false }
+        let defaults = UserDefaults.standard
+        if let scoped = defaults.dictionary(forKey: activeTimeOffsetKey) as? [String: Double] {
+            timeOffsets = scoped
+        } else if storageScope == nil {
+            timeOffsets = defaults.dictionary(forKey: Self.timeOffsetKey) as? [String: Double] ?? [:]
+        } else {
+            timeOffsets = [:]
+        }
+        if let scoped = defaults.dictionary(forKey: activeTimeRateKey) as? [String: Double] {
+            timeRates = scoped
+        } else if storageScope == nil {
+            timeRates = defaults.dictionary(forKey: Self.timeRateKey) as? [String: Double] ?? [:]
+        } else {
+            timeRates = [:]
+        }
     }
 }

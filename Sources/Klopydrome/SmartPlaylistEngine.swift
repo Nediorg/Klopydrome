@@ -171,7 +171,10 @@ enum SmartQueryMath {
             for child in expr.children {
                 collectGenreValues(in: child, into: &values)
             }
-        } else if expr.field == QueryField.genre.dsl, case .string(let v)? = expr.value,
+        } else if expr.field == QueryField.genre.dsl,
+                  let op = expr.op,
+                  op == .is || op == .contains || op == .startsWith,
+                  case .string(let v)? = expr.value,
                   !v.trimmingCharacters(in: .whitespaces).isEmpty {
             values.insert(v)
         }

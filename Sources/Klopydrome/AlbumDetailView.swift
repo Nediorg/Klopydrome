@@ -12,6 +12,7 @@ struct AlbumDetailView: View {
 
     @State private var detail: AlbumDetail?
     @State private var albumInfo: AlbumInfoPayload?
+    @State private var cachedNotesText: String?
     @State private var isNotesExpanded = false
     @State private var loading = true
     @State private var isSyncing = false
@@ -28,9 +29,11 @@ struct AlbumDetailView: View {
     @State private var showInfoSheet = false
 
     var body: some View {
+        let currentDetail = displayedDetail
+        let ordered = orderedSongs
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                header(displayedDetail)
+            LazyVStack(alignment: .leading, spacing: 28) {
+                header(currentDetail, orderedSongs: ordered)
                 if songs.isEmpty && loading {
                     skeletonRows
                         .padding(.leading, -22)
@@ -43,18 +46,18 @@ struct AlbumDetailView: View {
                     }
                     AlbumTrackListSection(
                         album: album,
-                        detail: displayedDetail,
+                        detail: currentDetail,
                         songs: songs,
                         app: app,
                         selection: $selection,
                         createdDate: createdDate
                     )
                 }
-                if let notes = albumInfo?.notes, !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let notes = cachedNotesText, !notes.isEmpty {
                     albumNotesSection(notes)
                 }
-                if let artistId = displayedDetail.artistId ?? album.artistId,
-                   let name = displayedDetail.artist ?? album.artist, !artistId.isEmpty {
+                if let artistId = currentDetail.artistId ?? album.artistId,
+                   let name = currentDetail.artist ?? album.artist, !artistId.isEmpty {
                     MoreByArtist(artistId: artistId, artistName: name, excludingAlbumID: album.id)
                         .padding(.top, 8)
                 }
@@ -72,8 +75,8 @@ struct AlbumDetailView: View {
         .inWindowModal(isPresented: $showInfoSheet) {
             AlbumInfoSheet(
                 album: album,
-                detail: displayedDetail,
-                songs: orderedSongs
+                detail: currentDetail,
+                songs: ordered
             ) {
                 showInfoSheet = false
             }
@@ -100,7 +103,7 @@ struct AlbumDetailView: View {
         SkeletonSongList(count: 10, showAlbum: false, showsArtist: false)
     }
 
-    private func header(_ detail: AlbumDetail) -> some View {
+    private func header(_ detail: AlbumDetail, orderedSongs: [SubsonicSong]) -> some View {
         HStack(alignment: .top, spacing: 24) {
             QuickLookCover(coverArt: detail.coverArt, title: detail.displayName)
                 .frame(width: 220, height: 220)
@@ -119,7 +122,7 @@ struct AlbumDetailView: View {
                 }
                 .offset(y: -6)
                 Spacer(minLength: 0)
-                actionRow
+                actionRow(orderedSongs: orderedSongs)
             }
             .frame(minHeight: 220)
             Spacer()
@@ -181,23 +184,19 @@ struct AlbumDetailView: View {
         }
     }
 
-    private var playableSongs: [SubsonicSong] {
-        if app.isOfflineSession {
-            return orderedSongs.filter { app.isCached($0) }
-        }
-        return orderedSongs
-    }
-
-    private var actionRow: some View {
-        HStack(spacing: 10) {
+    private func actionRow(orderedSongs: [SubsonicSong]) -> some View {
+        let hasPlayable = app.isOfflineSession
+            ? orderedSongs.contains(where: { app.isCached($0) })
+            : !orderedSongs.isEmpty
+        return HStack(spacing: 10) {
             ActionPill(title: "Play".localized, systemImage: "play.fill", filled: true) {
                 app.play(orderedSongs, at: 0, context: .album(album))
             }
-            .disabled(playableSongs.isEmpty)
+            .disabled(!hasPlayable)
             ActionPill(title: "Shuffle".localized, systemImage: "shuffle", filled: true) {
                 app.playShuffled(orderedSongs, context: .album(album))
             }
-            .disabled(playableSongs.isEmpty)
+            .disabled(!hasPlayable)
             Spacer()
             HStack(spacing: 8) {
                 if isSyncing {
@@ -238,10 +237,6 @@ private struct AlbumTrackListSection: View {
         }
     }
 
-    private var orderedSongs: [SubsonicSong] {
-        groupedSongs.flatMap(\.songs)
-    }
-
     private func isCompilationAlbum(_ detail: AlbumDetail) -> Bool {
         Set(songs.compactMap(\.artist)).count > 1
     }
@@ -253,7 +248,7 @@ private struct AlbumTrackListSection: View {
     var body: some View {
         let currentID = app.player.currentSong?.id
         let groups = groupedSongs
-        let ordered = orderedSongs
+        let ordered = groups.flatMap(\.songs)
         let isCompilation = isCompilationAlbum(detail)
         let indexByID: [String: Int] = Dictionary(
             uniqueKeysWithValues: ordered.enumerated().map { ($0.element.id, $0.offset) }
@@ -261,8 +256,8 @@ private struct AlbumTrackListSection: View {
         let showDiscHeaders = groups.count > 1
 
         VStack(alignment: .leading, spacing: 16) {
-            VStack(spacing: 0) {
-                ForEach(Array(groups.enumerated()), id: \.element.disc) { _, group in
+            LazyVStack(spacing: 0) {
+                ForEach(groups, id: \.disc) { group in
                     if showDiscHeaders {
                         let subtitle = detail.discTitle(for: group.disc)
                         let discHeader: String = {
@@ -400,6 +395,7 @@ extension AlbumDetailView {
             guard !Task.isCancelled else { return }
             detail = loadedDetail
             albumInfo = loadedInfo
+            cachedNotesText = loadedInfo?.notes.flatMap { Self.cleanNotesText($0, lastFmUrl: loadedInfo?.lastFmUrl) }
             await app.persistAlbumDetail(loadedDetail)
             await app.persistOfflineAlbumDetail(loadedDetail)
         } catch {
@@ -412,20 +408,20 @@ extension AlbumDetailView {
     }
 
     @ViewBuilder
-    private func albumNotesSection(_ rawNotes: String) -> some View {
+    private func albumNotesSection(_ cleanedNotes: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("About Album".localized)
                 .font(.title3.bold())
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(cleanNotes(rawNotes))
+                Text(LocalizedStringKey(cleanedNotes))
                     .font(.callout)
                     .foregroundStyle(AMColor.secondaryText)
                     .lineSpacing(3)
                     .lineLimit(isNotesExpanded ? nil : 4)
                     .textSelection(.enabled)
 
-                if rawNotes.count > 220 {
+                if cleanedNotes.count > 220 {
                     Button(isNotesExpanded ? "Less".localized : "More".localized) {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             isNotesExpanded.toggle()
@@ -440,9 +436,9 @@ extension AlbumDetailView {
         .padding(.top, 4)
     }
 
-    private func cleanNotes(_ raw: String) -> LocalizedStringKey {
+    private static func cleanNotesText(_ raw: String, lastFmUrl: String?) -> String? {
         var text = raw
-        if let lastFm = albumInfo?.lastFmUrl, !lastFm.isEmpty {
+        if let lastFm = lastFmUrl, !lastFm.isEmpty {
             text = text.replacingOccurrences(
                 of: "<a href=\"[^\"]+\">Read more on Last.fm</a>",
                 with: "[Read more on Last.fm](\(lastFm))",
@@ -455,6 +451,6 @@ extension AlbumDetailView {
         }
         text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return LocalizedStringKey(text)
+        return text.isEmpty ? nil : text
     }
 }

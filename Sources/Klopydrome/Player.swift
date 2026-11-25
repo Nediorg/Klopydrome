@@ -129,6 +129,10 @@ final class Player {
     var crossfadeSourceURL: URL?
     var activeCrossfade: ActiveCrossfade?
     @ObservationIgnored var crossfadeTimer: Timer?
+    @ObservationIgnored var crossfadePreloadTask: Task<Void, Never>?
+    @ObservationIgnored var crossfadePreloadGeneration = 0
+    @ObservationIgnored var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
+    @ObservationIgnored var skipNextSubmissionScrobble = false
     var replayGainMode: ReplayGainMode = .off
     var replayGainPreampDB: Float = AutomixLoudness.defaultPreampDB
     var silenceTrimMode: SilenceTrimMode = .off
@@ -194,6 +198,11 @@ final class Player {
     }
 
     deinit {
+        crossfadeTimer?.invalidate()
+        crossfadePreloadTask?.cancel()
+        nowPlayingArtworkTask?.cancel()
+        bufferingWatchdogTask?.cancel()
+        remoteStreamRecoveryTask?.cancel()
         if let token = timeObserverToken, let avPlayer = self.avPlayer {
             avPlayer.removeTimeObserver(token)
         }
@@ -207,13 +216,9 @@ final class Player {
         itemStatusObserver?.invalidate()
         timeControlStatusObserver?.invalidate()
 
-        let center = MPRemoteCommandCenter.shared()
-        center.playCommand.removeTarget(nil)
-        center.pauseCommand.removeTarget(nil)
-        center.togglePlayPauseCommand.removeTarget(nil)
-        center.nextTrackCommand.removeTarget(nil)
-        center.previousTrackCommand.removeTarget(nil)
-        center.changePlaybackPositionCommand.removeTarget(nil)
+        for (command, target) in remoteCommandTargets {
+            command.removeTarget(target)
+        }
     }
 
     func setQueue(
@@ -304,6 +309,7 @@ final class Player {
     }
 
     func playMPV(_ url: URL, streamRecordURL: URL? = nil) {
+        cancelCrossfade()
         resetRemoteStreamRecovery()
         mpvFallbackError = nil
         currentSourceURL = url
@@ -329,31 +335,33 @@ extension Player {
     private func setupRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
         enableRemoteCommands(in: center)
-        center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.resume() }
-            return .success
-        }
-        center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
-            return .success
-        }
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.togglePlayPause() }
-            return .success
-        }
-        center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.next() }
-            return .success
-        }
-        center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.previous() }
-            return .success
-        }
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            Task { @MainActor in self?.seek(to: event.positionTime) }
-            return .success
-        }
+        remoteCommandTargets = [
+            (center.playCommand, center.playCommand.addTarget { [weak self] _ in
+                Task { @MainActor in self?.resume() }
+                return .success
+            }),
+            (center.pauseCommand, center.pauseCommand.addTarget { [weak self] _ in
+                Task { @MainActor in self?.pause() }
+                return .success
+            }),
+            (center.togglePlayPauseCommand, center.togglePlayPauseCommand.addTarget { [weak self] _ in
+                Task { @MainActor in self?.togglePlayPause() }
+                return .success
+            }),
+            (center.nextTrackCommand, center.nextTrackCommand.addTarget { [weak self] _ in
+                Task { @MainActor in self?.next() }
+                return .success
+            }),
+            (center.previousTrackCommand, center.previousTrackCommand.addTarget { [weak self] _ in
+                Task { @MainActor in self?.previous() }
+                return .success
+            }),
+            (center.changePlaybackPositionCommand, center.changePlaybackPositionCommand.addTarget { [weak self] event in
+                guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+                Task { @MainActor in self?.seek(to: event.positionTime) }
+                return .success
+            })
+        ]
     }
 
     private func setupSystemMediaLifecycle() {

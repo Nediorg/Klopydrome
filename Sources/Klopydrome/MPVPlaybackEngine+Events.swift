@@ -1,5 +1,6 @@
 import Foundation
 import Libmpv
+import os
 
 enum MPVEndFileReason {
     case eof
@@ -172,12 +173,43 @@ extension MPVPlaybackEngine {
 /// Drains the libmpv event loop on a dedicated background serial queue,
 /// forwarding state transitions stamped with `playlist_entry_id` to `MainActor`.
 final class EventPump: @unchecked Sendable {
+    enum ObservedProperty: UInt64 {
+        case timePos = 1
+        case duration = 2
+        case seekable = 3
+        case pausedForCache = 4
+    }
+
     weak var engine: MPVPlaybackEngine?
     var mpv: OpaquePointer?
     let queue = DispatchQueue(label: "mpv.event")
+    private let drainScheduled = OSAllocatedUnfairLock(initialState: false)
     var lastTimeUpdate: CFAbsoluteTime = 0
     var trackDuration: Double = 0
     private var currentEntryID: Int64?
+
+    func configure(mpv handle: OpaquePointer, engine: MPVPlaybackEngine) {
+        queue.sync {
+            self.mpv = handle
+            self.engine = engine
+            self.currentEntryID = nil
+            self.lastTimeUpdate = 0
+            self.trackDuration = 0
+        }
+    }
+
+    func scheduleDrain() {
+        let shouldEnqueue = drainScheduled.withLock { scheduled -> Bool in
+            if scheduled { return false }
+            scheduled = true
+            return true
+        }
+        guard shouldEnqueue else { return }
+        queue.async { [self] in
+            self.drainScheduled.withLock { $0 = false }
+            self.readEvents()
+        }
+    }
 
     func readEvents() {
         let handle = mpv
@@ -230,31 +262,30 @@ final class EventPump: @unchecked Sendable {
         guard let entryID = currentEntryID,
               let propPtr = event.pointee.data?.assumingMemoryBound(to: mpv_event_property.self) else { return }
         let prop = propPtr.pointee
-        let name = String(cString: prop.name)
-        switch name {
-        case "time-pos":
+        switch ObservedProperty(rawValue: event.pointee.reply_userdata) {
+        case .timePos:
             guard let dptr = prop.data?.assumingMemoryBound(to: Double.self) else { return }
             handleTimePosChange(dptr.pointee, entryID: entryID)
-        case "duration":
+        case .duration:
             guard let dptr = prop.data?.assumingMemoryBound(to: Double.self) else { return }
             let d = dptr.pointee
             trackDuration = d
             DispatchQueue.main.async { [weak self] in
                 self?.engine?.setDuration(d, entryID: entryID)
             }
-        case "seekable":
+        case .seekable:
             guard let fptr = prop.data?.assumingMemoryBound(to: Int32.self) else { return }
             let flag = fptr.pointee != 0
             DispatchQueue.main.async { [weak self] in
                 self?.engine?.setSeekable(flag, entryID: entryID)
             }
-        case "paused-for-cache":
+        case .pausedForCache:
             guard let fptr = prop.data?.assumingMemoryBound(to: Int32.self) else { return }
             let flag = fptr.pointee != 0
             DispatchQueue.main.async { [weak self] in
                 self?.engine?.setPausedForCache(flag, entryID: entryID)
             }
-        default:
+        case nil:
             break
         }
     }

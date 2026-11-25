@@ -33,10 +33,12 @@ extension AppState {
 
     func attachHealthHooks(to client: SubsonicClient, navidrome: NavidromeAPI?) {
         let gate = circuitGate
+        let epoch = activeSessionEpoch
         let isOpen: @Sendable () -> Bool = { gate.isOpen }
         let onEvent: @Sendable (TransportHealthEvent) -> Void = { [weak self] event in
             Task { @MainActor [weak self] in
-                self?.handleTransportHealthEvent(event)
+                guard let self, self.activeSessionEpoch == epoch else { return }
+                self.handleTransportHealthEvent(event)
             }
         }
         client.isCircuitOpen = isOpen
@@ -55,8 +57,11 @@ extension AppState {
             updateConnectionState(.online)
             connectionError = nil
         case .tripDegraded(let reason):
+            guard !connectionState.isOfflineSession else { return }
+            let epoch = activeSessionEpoch
             Task { @MainActor [weak self] in
-                await self?.enterDegradedMode(reason: reason)
+                guard let self, self.activeSessionEpoch == epoch else { return }
+                await self.enterDegradedMode(reason: reason)
             }
         }
     }

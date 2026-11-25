@@ -74,13 +74,20 @@ public final class SubsonicClient: @unchecked Sendable {
         stateLock.lock()
         defer { stateLock.unlock() }
         self._supportedExtensions = extensions
+        self._extensionVersions = [:]
     }
 
     public func setOpenSubsonicExtensions(_ extensions: [OpenSubsonicExtension]) {
         stateLock.lock()
         defer { stateLock.unlock() }
-        self._supportedExtensions = Set(extensions.map(\.name))
-        self._extensionVersions = Dictionary(uniqueKeysWithValues: extensions.map { ($0.name, Set($0.versions)) })
+        var names = Set<String>()
+        var versions: [String: Set<Int>] = [:]
+        for ext in extensions {
+            names.insert(ext.name)
+            versions[ext.name, default: []].formUnion(ext.versions)
+        }
+        self._supportedExtensions = names
+        self._extensionVersions = versions
     }
 
     public func supportsExtension(_ name: String, version: Int = 1) -> Bool {
@@ -96,20 +103,16 @@ public final class SubsonicClient: @unchecked Sendable {
         self.sessionSalt = salt
         self.sessionToken = Self.md5Hex("\(config.password)\(salt)")
 
-        let configuration: URLSessionConfiguration = {
-            if let session { return session.configuration }
-            let c = URLSessionConfiguration.default
-            c.timeoutIntervalForRequest = 15
-            c.timeoutIntervalForResource = 3600
-            c.waitsForConnectivity = false
-            c.requestCachePolicy = .reloadIgnoringLocalCacheData
-            c.urlCache = nil
-            c.httpAdditionalHeaders = ["User-Agent": "\(config.clientName)/\(config.apiVersion)"]
-            return c
-        }()
-        if session != nil {
-            self.session = session!
+        if let session {
+            self.session = session
         } else {
+            let configuration = URLSessionConfiguration.default
+            configuration.timeoutIntervalForRequest = 15
+            configuration.timeoutIntervalForResource = 3600
+            configuration.waitsForConnectivity = false
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            configuration.urlCache = nil
+            configuration.httpAdditionalHeaders = ["User-Agent": "\(config.clientName)/\(config.apiVersion)"]
             self.session = URLSession(configuration: configuration)
         }
     }
@@ -170,7 +173,9 @@ public final class SubsonicClient: @unchecked Sendable {
         guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
             throw SubsonicError.invalidURL
         }
-        components.queryItems = items
+        var mergedItems = components.queryItems ?? []
+        mergedItems.append(contentsOf: items)
+        components.queryItems = mergedItems
         guard let url = components.url else {
             throw SubsonicError.invalidURL
         }
@@ -214,8 +219,8 @@ public final class SubsonicClient: @unchecked Sendable {
         if !options.bypassCircuitBreaker, isCircuitOpen?() == true {
             throw SubsonicError.offline
         }
-        var lastError: Error?
-        for attempt in 1...max(1, options.maxAttempts) {
+        let maxAttempts = max(1, options.maxAttempts)
+        for attempt in 1...maxAttempts {
             do {
                 let (data, response) = try await session.data(for: request)
                 if let http = response as? HTTPURLResponse {
@@ -228,30 +233,29 @@ public final class SubsonicClient: @unchecked Sendable {
                 }
                 return data
             } catch {
-                lastError = error
-                if attempt < options.maxAttempts && isRetryable(error: error) {
+                if attempt < maxAttempts && isRetryable(error: error) {
                     let delay = Double(attempt) * 0.3
-                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                     continue
                 }
                 reportError(error)
                 throw error
             }
         }
-        let fallback = lastError ?? SubsonicError.server(code: 0, message: "Request failed")
-        reportError(fallback)
-        throw fallback
+        preconditionFailure("maxAttempts is always >= 1")
     }
 
     func requestData(
         endpoint: String,
         params: [URLQueryItem] = [],
         json: Bool = true,
-        maxAttempts: Int = 2
+        maxAttempts: Int = 2,
+        reportSuccess: Bool = true
     ) async throws -> Data {
         let url = try buildURL(endpoint: endpoint, params: params, json: json)
         let request = URLRequest(url: url)
-        return try await executeRequest(request, options: RequestOptions(maxAttempts: maxAttempts))
+        let options = RequestOptions(maxAttempts: maxAttempts, reportSuccess: reportSuccess)
+        return try await executeRequest(request, options: options)
     }
 
     func requestEnvelope(
@@ -288,12 +292,12 @@ public final class SubsonicClient: @unchecked Sendable {
         comp.queryItems = bodyParams
         let bodyString = comp.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         request.httpBody = bodyString?.data(using: .utf8)
-        let options = RequestOptions(maxAttempts: 2, reportSuccess: false)
+        let options = RequestOptions(maxAttempts: 1, reportSuccess: false)
         let data = try await executeRequest(request, options: options)
         return try decodeAndReportEnvelope(from: data)
     }
 
-    private func decodeAndReportEnvelope(from data: Data) throws -> SubsonicEnvelope {
+    func decodeAndReportEnvelope(from data: Data) throws -> SubsonicEnvelope {
         do {
             let envelope = try decodeEnvelope(from: data)
             reportHealth(.success)
