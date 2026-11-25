@@ -50,20 +50,6 @@ enum QueryOperator: String, CaseIterable, Hashable {
         }
     }
 
-    var isStringLike: Bool {
-        switch self {
-        case .contains, .notContains, .startsWith, .endsWith: return true
-        default: return false
-        }
-    }
-
-    var isDateRange: Bool {
-        switch self {
-        case .inTheRange, .inTheLast, .notInTheLast, .before, .after: return true
-        default: return false
-        }
-    }
-
     var expectsBoolean: Bool {
         self == .isMissing || self == .isPresent
     }

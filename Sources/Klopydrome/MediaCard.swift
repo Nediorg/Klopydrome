@@ -105,3 +105,27 @@ extension MediaCard where TrailingBadge == EmptyView {
         self.trailingBadge = { EmptyView() }
     }
 }
+
+struct MediaCardFavoriteBadge: View {
+    let isStarred: Bool
+    let visible: Bool
+    var accessibilityLabel: String
+    let action: () -> Void
+
+    var body: some View {
+        if visible {
+            Button(action: action) {
+                Image(systemName: isStarred ? "star.fill" : "star")
+                    .font(.system(size: 13))
+                    .foregroundStyle(isStarred ? AMColor.accent : .white)
+                    .padding(5)
+                    .background(Circle().fill(.black.opacity(0.35)))
+            }
+            .buttonStyle(.plain)
+            .padding(6)
+            .help(isStarred ? "Remove from Favorites".localized : "Add to Favorites".localized)
+            .accessibilityLabel(accessibilityLabel)
+            .transition(.opacity)
+        }
+    }
+}

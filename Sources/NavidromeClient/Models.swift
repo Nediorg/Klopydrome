@@ -235,10 +235,6 @@ public struct SubsonicSong: Codable, Hashable, Identifiable, Sendable {
         displayAlbumArtist ?? albumArtist ?? albumArtists?.first?.name ?? artist ?? "Unknown Artist"
     }
 
-    public var resolvedAlbumArtistId: String? {
-        albumArtistId ?? albumArtists?.first?.id ?? artistId
-    }
-
     public var resolvedComposer: String? {
         if let displayComposer, !displayComposer.isEmpty { return displayComposer }
         if let composer, !composer.isEmpty { return composer }
@@ -249,12 +245,6 @@ public struct SubsonicSong: Codable, Hashable, Identifiable, Sendable {
 
     public var isExplicit: Bool {
         explicitStatus?.uppercased() == "EXPLICIT" || explicitStatus?.uppercased() == "E"
-    }
-
-    public var isVariousArtists: Bool {
-        guard let albumArtist else { return false }
-        let lower = albumArtist.lowercased()
-        return lower == "various artists" || lower == "various" || lower == "soundtrack" || lower == "va"
     }
 
     public init(id: String, parent: String? = nil, isDir: Bool? = nil, title: String? = nil, album: String? = nil,

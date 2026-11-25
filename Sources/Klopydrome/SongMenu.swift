@@ -12,84 +12,43 @@ struct SongActionItems: View {
     var selection: [SubsonicSong] = []
     var onPlay: (() -> Void)?
 
-    private var effectivePlaylist: PlaylistSummary? {
-        if let playlist { return playlist }
-        if song.id == app.player.currentSong?.id {
-            return app.player.currentPlaylist
-        }
-        return nil
-    }
-
-    private var targets: [SubsonicSong] { selection.isEmpty ? [song] : selection }
-    private var primaryCached: Bool {
-        if targets.count > 1 {
-            return targets.allSatisfy { app.isCached($0) }
-        }
-        return app.isCached(song)
-    }
-    private var primaryDownloading: Bool {
-        if targets.count > 1 {
-            return targets.allSatisfy { app.downloadingSongIDs.contains($0.id) }
-        }
-        return app.downloadingSongIDs.contains(song.id)
-    }
-    private var isPlayableOffline: Bool { targets.allSatisfy { app.isPlayable($0) } }
-
     var body: some View {
+        let ctx = SongActionContext(
+            app: app,
+            song: song,
+            selection: selection,
+            playlist: playlist,
+            playlistIndex: playlistIndex
+        )
         if let onPlay {
             Button("Play".localized) { onPlay() }
-                .disabled(!isPlayableOffline)
+                .disabled(!ctx.isPlayableOffline)
         }
-        Button("Play Next".localized) { app.playNext(targets) }
-            .disabled(!isPlayableOffline)
-        Button("Play Later".localized) { app.playLater(targets) }
-            .disabled(!isPlayableOffline)
+        Button("Play Next".localized) { app.playNext(ctx.targets) }
+            .disabled(!ctx.isPlayableOffline)
+        Button("Play Later".localized) { app.playLater(ctx.targets) }
+            .disabled(!ctx.isPlayableOffline)
         Divider()
-        AddToPlaylistMenu(app: app, songs: targets)
-        if let targetPlaylist = effectivePlaylist,
-           !(targetPlaylist.isReadonly ?? false),
-           !targetPlaylist.isSmart {
+        AddToPlaylistMenu(app: app, songs: ctx.targets)
+        if let targetPlaylist = ctx.removablePlaylist {
             Button(role: .destructive) {
-                guard app.confirmOfflineAction() else { return }
-                Task {
-                    await app.removeSong(song, from: targetPlaylist, at: playlistIndex)
-                }
+                ctx.removeFromPlaylist(targetPlaylist)
             } label: {
                 Label("Remove from Playlist".localized, systemImage: "trash")
             }
         }
-        Button((app.isStarred(song) ? "Unstar" : "Star").localized) {
-            guard app.confirmOfflineAction() else { return }
-            targets.forEach { app.toggleStar($0, skipOfflineConfirm: true) }
-        }
-        if primaryDownloading {
-            Button("Cancel Download".localized) {
-                targets.forEach { app.cancelSongDownload($0) }
-            }
+        Button((ctx.isStarred ? "Unstar" : "Star").localized) { ctx.toggleStar() }
+        if ctx.primaryDownloading {
+            Button("Cancel Download".localized) { ctx.cancelDownload() }
         } else {
-            Button((primaryCached ? "Delete Download" : "Download").localized) {
-                if primaryCached {
-                    targets.forEach { song in Task { await app.removeFromCache(song) } }
-                } else {
-                    app.cacheSongs(targets)
-                }
-            }
-            .disabled(app.isOfflineSession && !primaryCached)
+            Button((ctx.primaryCached ? "Delete Download" : "Download").localized) { ctx.toggleDownload() }
+                .disabled(app.isOfflineSession && !ctx.primaryCached)
         }
         Button("Save File As…".localized) { app.downloadTrack(song) }
-            .disabled(app.isOfflineSession && !primaryCached)
+            .disabled(app.isOfflineSession && !ctx.primaryCached)
         Menu("Rate".localized) {
             ForEach(1...5, id: \.self) { star in
-                Button("\(star) \(Pluralized.star(star))") {
-                    guard app.confirmOfflineAction() else { return }
-                    targets.forEach {
-                        app.setRating(
-                            star == app.effectiveRating(for: $0) ? 0 : star,
-                            for: $0,
-                            skipOfflineConfirm: true
-                        )
-                    }
-                }
+                Button("\(star) \(Pluralized.star(star))") { ctx.rate(star) }
             }
         }
 
@@ -110,7 +69,7 @@ struct SongActionItems: View {
         }
         CollaboratorsMenuItem(song: song, app: app)
         if playlist == nil {
-            if let targetPlaylist = effectivePlaylist {
+            if let targetPlaylist = ctx.effectivePlaylist {
                 Button {
                     app.openPlaylist(targetPlaylist)
                 } label: {
@@ -132,9 +91,7 @@ struct SongActionItems: View {
             Label("Get Info…".localized, systemImage: "info.circle")
         }
         Button {
-            let parts = [song.displayTitle, song.artist, song.album].compactMap { $0 }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(parts.joined(separator: " — "), forType: .string)
+            ctx.copySummary()
         } label: {
             Label("Copy".localized, systemImage: "doc.on.doc")
         }

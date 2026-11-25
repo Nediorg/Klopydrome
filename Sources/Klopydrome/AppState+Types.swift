@@ -197,12 +197,30 @@ struct NavigationState {
 
 struct SmartPlaylistEditorTarget: Identifiable {
     let id: String
-    let playlist: SmartPlaylist?
     let server: ServerSmartPlaylist?
 
-    init(playlist: SmartPlaylist? = nil, server: ServerSmartPlaylist? = nil) {
-        self.id = server?.id ?? playlist?.id ?? UUID().uuidString
-        self.playlist = playlist
+    init(server: ServerSmartPlaylist? = nil) {
+        self.id = server?.id ?? UUID().uuidString
         self.server = server
+    }
+}
+
+/// `PlaybackEngine` is persisted inside `ServerConfig`. Decoding is lenient so
+/// a config saved before the `ffmpeg` engine was removed (or carrying an
+/// unknown value) still loads — it falls back to the recommended MPV engine
+/// instead of failing the whole config decode.
+extension PlaybackEngine: Codable {
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        switch raw {
+        case "ffmpeg", "mpv": self = .mpv
+        case "avFoundation": self = .avFoundation
+        default: self = .mpv
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }

@@ -3,7 +3,6 @@ import NavidromeClient
 
 struct OfflineHomeView: View {
     @Environment(AppState.self) private var app
-    @State private var albumsExpanded = false
     @State private var cachedArtists: [Artist] = []
 
     private var albums: [SubsonicAlbum] { app.library.albums }
@@ -79,61 +78,12 @@ struct OfflineHomeView: View {
     // MARK: - Albums Section (Expandable Carousel / Shelf)
 
     private var albumsShelf: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                Button {
-                    albumsExpanded.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("Albums".localized)
-                            .font(.title2.bold())
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(albumsExpanded ? 90 : 0))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(albumsExpanded ? "Collapse Albums".localized : "Show albums in grid".localized)
-                .accessibilityLabel(albumsExpanded ? "Collapse Albums".localized : "Show albums in grid".localized)
-
-                Spacer()
-            }
-
-            if albumsExpanded {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 14)], spacing: 14) {
-                    ForEach(albums) { album in
-                        Button {
-                            app.openAlbumInLibrary(album)
-                        } label: {
-                            AlbumCard(album: album, width: 165, showsYear: true, reservesTitleLines: true)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.vertical, 4)
-                .transition(.opacity)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 16) {
-                        ForEach(albums) { album in
-                            Button {
-                                app.openAlbumInLibrary(album)
-                            } label: {
-                                AlbumCard(album: album)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .scrollClipDisabled()
-                .fixedSize(horizontal: false, vertical: true)
-                .transition(.opacity)
-            }
-        }
-        .animation(Motion.spring(Motion.expand), value: albumsExpanded)
+        ExpandableAlbumShelf(
+            albums: albums,
+            gridSpacing: 14,
+            showsYear: true,
+            reservesTitleLines: true
+        )
     }
 
     private var songsShelf: some View {

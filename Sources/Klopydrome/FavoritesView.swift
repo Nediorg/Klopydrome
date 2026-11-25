@@ -11,7 +11,6 @@ struct FavoritesView: View {
         app.library.playlists.filter { app.isFollowed($0) }
     }
     @State private var loading = true
-    @State private var albumsExpanded = false
     @State private var loadError: String?
 
     private var isAllEmpty: Bool {
@@ -100,59 +99,11 @@ struct FavoritesView: View {
     }
 
     private var albumSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                albumsExpanded.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    Text("Albums".localized)
-                        .font(.title3.bold())
-                    Image(systemName: "chevron.right")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(albumsExpanded ? 90 : 0))
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(albumsExpanded ? "Collapse".localized : "Expand".localized)
-            .accessibilityLabel(albumsExpanded ? "Collapse".localized : "Expand".localized)
-
-            if albumsExpanded {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 16)], spacing: 16) {
-                    ForEach(albums) { album in
-                        Button {
-                            app.openAlbumInLibrary(album)
-                        } label: {
-                            AlbumCard(album: album, width: 165)
-                                .equatable()
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.vertical, 4)
-                .transition(.opacity)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 16) {
-                        ForEach(albums) { album in
-                            Button {
-                                app.openAlbumInLibrary(album)
-                            } label: {
-                                AlbumCard(album: album)
-                                    .equatable()
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .scrollClipDisabled()
-                .fixedSize(horizontal: false, vertical: true)
-                .transition(.opacity)
-            }
-        }
-        .animation(Motion.spring(Motion.expand), value: albumsExpanded)
+        ExpandableAlbumShelf(
+            albums: albums,
+            titleFont: .title3.bold(),
+            sectionSpacing: 10
+        )
     }
 
     private var playlistSection: some View {

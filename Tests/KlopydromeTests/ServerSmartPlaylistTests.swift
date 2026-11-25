@@ -30,11 +30,10 @@ final class ServerSmartPlaylistTests: XCTestCase {
     @MainActor
     func testServerEditorStartsInRulesLoadingState() {
         let editor = SmartPlaylistEditorView(
-            playlist: nil,
             server: ServerSmartPlaylist(id: "smart-1", name: "Smart Mix")
         )
 
-        XCTAssertTrue(editor.isLoadingInitialRules)
+        XCTAssertEqual(editor.initialLoadState, .loading)
     }
 
     @MainActor
@@ -59,7 +58,7 @@ final class ServerSmartPlaylistTests: XCTestCase {
     func testEquivalentJSONKeepsExistingRuleTree() throws {
         let json = #"{"all":[{"gt":{"duration":180}}],"sort":"title"}"#
         let query = try JSONDecoder().decode(SmartQuery.self, from: Data(json.utf8))
-        let editor = SmartPlaylistEditorView(playlist: nil)
+        let editor = SmartPlaylistEditorView()
         editor.model = QueryEditorModel(root: QueryNode(query: query))
         editor.limitText = query.limit.map(String.init) ?? ""
         editor.apply(query.sort)

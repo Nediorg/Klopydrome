@@ -73,60 +73,7 @@ final class TrackFileExportTests: XCTestCase {
         XCTAssertTrue(playlistTrack.canExportSingleFile)
     }
 
-    func testExportSingleTrackFromLocalCacheWithoutBlockingMainThread() async throws {
-        let tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TrackFileExportTests-\(UUID().uuidString)", isDirectory: true)
-        let cacheRoot = tempRoot.appendingPathComponent("cache", isDirectory: true)
-        let exportRoot = tempRoot.appendingPathComponent("exports", isDirectory: true)
-        try FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempRoot) }
-
-        let cache = CacheManager(rootURL: cacheRoot)
-        let song = SubsonicSong(
-            id: "s-cached",
-            title: "Track/One",
-            artist: "Artist:Alpha",
-            suffix: "flac",
-            duration: 1
-        )
-        let key = CacheManager.streamKey(songId: song.id, suffix: "flac")
-        let audioBytes = makeValidFLACData(size: 8192)
-        _ = try await cache.write(data: audioBytes, to: .streams, key: key)
-
-        let exporter = TrackFileExporter(rootDirectory: exportRoot, ttl: 600)
-        exporter.configure(environment: .init(
-            cache: cache, client: nil, allowsNetworkRequests: false, configuredFormat: nil, maxBitRate: 0
-        ))
-
-        let info = TrackDragPayload.ExportInfo(
-            suggestedFilename: TrackDownload.exportFilename(for: song, fileExtension: "flac"),
-            canExport: true, suffix: song.suffix, duration: song.duration
-        )
-        let payload = TrackDragPayload.song(song.id, exportInfo: info)
-
-        let transferred: SentTransferredFile = try await MainActor.run {
-            let semaphore = DispatchSemaphore(value: 0)
-            var result: Result<SentTransferredFile, Error>?
-            Task.detached {
-                do {
-                    result = .success(try await exporter.exportSingleTrack(for: payload))
-                } catch {
-                    result = .failure(error)
-                }
-                semaphore.signal()
-            }
-            let waitResult = semaphore.wait(timeout: .now() + 5)
-            XCTAssertEqual(waitResult, .success, "exportSingleTrack must not deadlock when main thread is blocked")
-            return try XCTUnwrap(result).get()
-        }
-
-        XCTAssertEqual(transferred.file.lastPathComponent, "Artist-Alpha - Track-One.flac")
-        XCTAssertTrue(transferred.file.path.hasPrefix(exportRoot.path))
-        let exportedData = try Data(contentsOf: transferred.file)
-        XCTAssertEqual(exportedData, audioBytes)
-    }
-
-    func testExportSingleTrackThrowsWhenOfflineAndUncached() async throws {
+    func testDownloadTrackThrowsWhenOfflineAndUncached() async throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("TrackFileExportOffline-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
@@ -149,8 +96,9 @@ final class TrackFileExportTests: XCTestCase {
                 duration: 180
             )
         )
+        let destination = tempRoot.appendingPathComponent("out.mp3")
         do {
-            _ = try await exporter.exportSingleTrack(for: payload)
+            try await exporter.downloadTrack(for: payload, to: destination)
             XCTFail("Expected TrackFileExportError.unavailable")
         } catch let error as TrackFileExportError {
             XCTAssertEqual(error, .unavailable)

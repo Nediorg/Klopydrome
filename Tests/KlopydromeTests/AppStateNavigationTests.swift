@@ -142,30 +142,4 @@ final class AppStateNavigationTests: XCTestCase {
         XCTAssertTrue(app.nav.history.isEmpty)
         XCTAssertEqual(app.nav.selectedPlaylist?.id, "pl-1")
     }
-
-    // MARK: - Login Overlay Visibility
-
-    func testShouldShowLoginViewGatesTransitions() {
-        let app = AppState()
-        XCTAssertTrue(app.isLaunching)
-        XCTAssertFalse(app.shouldShowLoginView)
-
-        app.isLaunching = false
-        XCTAssertTrue(app.shouldShowLoginView)
-
-        app.updateConnectionState(.connecting(attempt: 1))
-        XCTAssertFalse(app.shouldShowLoginView)
-
-        app.updateConnectionState(.degraded(reason: .serverUnreachable(nil), nextRetryAt: nil, consecutiveFailures: 1))
-        XCTAssertFalse(app.shouldShowLoginView)
-
-        app.updateConnectionState(.reconnecting(previousReason: .serverUnreachable(nil)))
-        XCTAssertFalse(app.shouldShowLoginView)
-
-        app.updateConnectionState(.manualOffline)
-        XCTAssertFalse(app.shouldShowLoginView)
-
-        app.updateConnectionState(.unconfigured)
-        XCTAssertTrue(app.shouldShowLoginView)
-    }
 }

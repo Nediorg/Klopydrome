@@ -243,32 +243,21 @@ extension AppState {
     }
 
     func markSongCompleted(in taskID: UUID, songID: String) {
-        guard let index = activeDownloadTasks.firstIndex(where: { $0.id == taskID }) else { return }
-        activeDownloadTasks[index].completedSongIDs.insert(songID)
-        activeDownloadTasks[index].failedSongIDs.remove(songID)
-        let stillInOtherTask = activeDownloadTasks.contains {
-            $0.id != taskID && $0.songs.contains(where: { $0.id == songID })
-        }
-        if !stillInOtherTask {
-            downloadingSongIDs.remove(songID)
-            downloadingSongs.removeAll { $0.id == songID }
-        }
-        downloadProgress.removeValue(forKey: songID)
-        if activeDownloadTasks[index].currentSongID == songID {
-            let nextSong = activeDownloadTasks[index].songs.first { song in
-                !activeDownloadTasks[index].completedSongIDs.contains(song.id) &&
-                !activeDownloadTasks[index].failedSongIDs.contains(song.id)
-            }
-            activeDownloadTasks[index].currentSongID = nextSong?.id
-            if let nextID = nextSong?.id {
-                downloadProgress[nextID] = 0.0
-            }
-        }
+        finishSong(in: taskID, songID: songID, succeeded: true)
     }
 
     func markSongFailed(in taskID: UUID, songID: String) {
+        finishSong(in: taskID, songID: songID, succeeded: false)
+    }
+
+    private func finishSong(in taskID: UUID, songID: String, succeeded: Bool) {
         guard let index = activeDownloadTasks.firstIndex(where: { $0.id == taskID }) else { return }
-        activeDownloadTasks[index].failedSongIDs.insert(songID)
+        if succeeded {
+            activeDownloadTasks[index].completedSongIDs.insert(songID)
+            activeDownloadTasks[index].failedSongIDs.remove(songID)
+        } else {
+            activeDownloadTasks[index].failedSongIDs.insert(songID)
+        }
         let stillInOtherTask = activeDownloadTasks.contains {
             $0.id != taskID && $0.songs.contains(where: { $0.id == songID })
         }
@@ -361,45 +350,30 @@ extension AppState {
         Task {
             let songs = (try? await client.getAlbum(id: album.id))?.song ?? []
             guard !songs.isEmpty else { return }
-            await MainActor.run {
-                self.startDownloadTask(
-                    kind: .album(album: album),
-                    coverArt: album.coverArt ?? songs.first?.coverArt,
-                    songs: songs
-                )
-            }
+            startDownloadTask(
+                kind: .album(album: album),
+                coverArt: album.coverArt ?? songs.first?.coverArt,
+                songs: songs
+            )
         }
     }
 
     func cacheCurrentAlbum() {
         guard let currentSong = player.currentSong, let albumId = currentSong.albumId else { return }
-        guard let client else { return }
-        Task {
-            let songs = (try? await client.getAlbum(id: albumId))?.song ?? []
-            guard !songs.isEmpty else { return }
-            let album = self.library.albums.first(where: { $0.id == albumId })
-                ?? SubsonicAlbum.nowPlayingSummary(from: currentSong, albumID: albumId)
-            await MainActor.run {
-                self.startDownloadTask(
-                    kind: .album(album: album),
-                    coverArt: currentSong.coverArt ?? songs.first?.coverArt,
-                    songs: songs
-                )
-            }
-        }
+        let album = library.albums.first(where: { $0.id == albumId })
+            ?? SubsonicAlbum.nowPlayingSummary(from: currentSong, albumID: albumId)
+        cacheAlbum(album)
     }
 
     func cachePlaylist(_ playlist: PlaylistSummary) {
         Task {
             let songs = await playlistSongs(for: playlist)
             guard !songs.isEmpty else { return }
-            await MainActor.run {
-                self.startDownloadTask(
-                    kind: .playlist(playlist: playlist),
-                    coverArt: playlist.coverArt ?? songs.first?.coverArt,
-                    songs: songs
-                )
-            }
+            startDownloadTask(
+                kind: .playlist(playlist: playlist),
+                coverArt: playlist.coverArt ?? songs.first?.coverArt,
+                songs: songs
+            )
         }
     }
 

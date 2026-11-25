@@ -130,7 +130,7 @@ struct CacheSettingsView: View {
         .onChange(of: app.serverConfig) { _, _ in
             if !app.serverConfig.cacheEnabled { app.cancelAutomaticPlaybackCache() }
             Task { await app.applyCacheLimits() }
-            app.saveSettings()
+            app.persist()
         }
         .task(id: "\(reloadToken)|\(app.sessionGeneration)") {
             normalizeCacheLimits()

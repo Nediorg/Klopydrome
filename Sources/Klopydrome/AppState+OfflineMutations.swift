@@ -10,22 +10,17 @@ extension AppState {
         guard !serverConfig.effectiveSuppressOfflineActionWarning else { return true }
 
         NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Server Offline".localized
-        let msg = "After reconnecting, some changes may not be applied. Continue anyway?".localized
-        alert.informativeText = msg
-        alert.addButton(withTitle: "Continue".localized)
-        let cancel = alert.addButton(withTitle: "Cancel".localized)
-        cancel.keyEquivalent = "\u{1b}"
-
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Do not ask again".localized
+        let alert = NSAlert.makeSuppressible(
+            message: "Server Offline".localized,
+            informativeText: "After reconnecting, some changes may not be applied. Continue anyway?".localized,
+            buttons: ["Continue".localized, "Cancel".localized],
+            style: .warning
+        )
 
         let response = alert.runModal()
         if alert.suppressionButton?.state == .on {
             serverConfig.effectiveSuppressOfflineActionWarning = true
-            saveSettings()
+            persist()
         }
         return response == .alertFirstButtonReturn
     }
@@ -187,10 +182,6 @@ extension AppState {
         context: PendingMutationsContext? = nil
     ) -> PendingMutationsChoice {
         NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = "Local Changes".localized
-
         let actions = pendingActionsSummary(for: mutations)
         let bulletList = actions.map { "• \($0)" }.joined(separator: "\n")
         let effectiveContext = context ?? (isLaunching ? .previousSession : .offlineDisabled)
@@ -202,19 +193,16 @@ extension AppState {
             intro = "Local changes accumulated while offline:".localized
         }
         let question = "Apply them to the server?".localized
-        alert.informativeText = "\(intro)\n\n\(bulletList)\n\n\(question)"
-
-        alert.addButton(withTitle: "Apply".localized)
-        let discardButton = alert.addButton(withTitle: "Don't Apply".localized)
-        discardButton.keyEquivalent = "\u{1b}"
-
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Do not ask again".localized
+        let alert = NSAlert.makeSuppressible(
+            message: "Local Changes".localized,
+            informativeText: "\(intro)\n\n\(bulletList)\n\n\(question)",
+            buttons: ["Apply".localized, "Don't Apply".localized]
+        )
 
         let response = alert.runModal()
         if alert.suppressionButton?.state == .on {
             serverConfig.effectiveSuppressOfflinePrompts = true
-            saveSettings()
+            persist()
         }
 
         switch response {

@@ -16,12 +16,16 @@ extension AppState {
             activeProfileID = first.id
         }
         if serverConfig.url.isEmpty, let active = activeProfile {
-            serverConfig.url = active.url
-            serverConfig.username = active.username
-            serverConfig.authMode = active.authMode
-            serverConfig.allowInsecureHTTP = active.allowInsecureHTTP
-            serverConfig.serverName = active.name
+            applyProfileToConfig(active)
         }
+    }
+
+    func applyProfileToConfig(_ profile: ServerProfile) {
+        serverConfig.url = profile.url
+        serverConfig.username = profile.username
+        serverConfig.authMode = profile.authMode
+        serverConfig.serverName = profile.name
+        serverConfig.allowInsecureHTTP = profile.allowInsecureHTTP
     }
 
     func persistProfiles() {
@@ -106,11 +110,7 @@ extension AppState {
         lyrics.configureStorageScope(profile.storageKey)
 
         guard let password = passwordForProfile(profile) else {
-            serverConfig.url = profile.url
-            serverConfig.username = profile.username
-            serverConfig.authMode = profile.authMode
-            serverConfig.serverName = profile.name
-            serverConfig.allowInsecureHTTP = profile.allowInsecureHTTP
+            applyProfileToConfig(profile)
             persist()
             await enterDegradedMode(reason: .authRequired("Password required.".localized))
             return
@@ -128,11 +128,7 @@ extension AppState {
                 mutationFlushPolicy: .prompt(.previousSession)
             )
         } catch {
-            serverConfig.url = profile.url
-            serverConfig.username = profile.username
-            serverConfig.authMode = profile.authMode
-            serverConfig.serverName = profile.name
-            serverConfig.allowInsecureHTTP = profile.allowInsecureHTTP
+            applyProfileToConfig(profile)
             persist()
             let kind = TransportErrorClassifier.classify(error)
             let reason = healthTracker.recordProbeFailure(kind: kind, message: error.localizedDescription)

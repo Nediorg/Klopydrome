@@ -23,9 +23,7 @@ final class CachedLibraryRepo: SongRepo {
     private let client: SubsonicClient
     private let diskCache: CacheManager?
     private let localSongs: (@MainActor @Sendable () -> [SubsonicSong])?
-    private let albumPageSize = 500
     private let genrePageSize = 500
-    private let maxSongs = 10_000
     private let cache = NSCache<NSString, NSArray>()
     private let poolMaxAge: TimeInterval = 12 * 60 * 60
 

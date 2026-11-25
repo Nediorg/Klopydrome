@@ -2,7 +2,6 @@ import SwiftUI
 import NavidromeClient
 
 struct SmartPlaylistEditorView: View {
-    let playlist: SmartPlaylist?
     var server: ServerSmartPlaylist?
     var onDismiss: (() -> Void)?
 
@@ -39,12 +38,7 @@ struct SmartPlaylistEditorView: View {
         case failed(String)
     }
 
-    var isLoadingInitialRules: Bool {
-        initialLoadState == .loading
-    }
-
-    init(playlist: SmartPlaylist? = nil, server: ServerSmartPlaylist? = nil, onDismiss: (() -> Void)? = nil) {
-        self.playlist = playlist
+    init(server: ServerSmartPlaylist? = nil, onDismiss: (() -> Void)? = nil) {
         self.server = server
         self.onDismiss = onDismiss
         _initialLoadState = State(initialValue: server != nil ? .loading : .ready)
@@ -64,9 +58,8 @@ struct SmartPlaylistEditorView: View {
         case failed(String)
     }
 
-    private var isNew: Bool { playlist == nil && server == nil }
-    private var isServer: Bool { server != nil }
-    private var loadID: String { server?.id ?? playlist?.id ?? "new" }
+    private var isNew: Bool { server == nil }
+    private var loadID: String { server?.id ?? "new" }
     private static let minEditorWidth: CGFloat = 760
     private static let maxEditorWidth: CGFloat = 960
     private static let minEditorHeight: CGFloat = 480

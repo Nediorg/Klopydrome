@@ -117,24 +117,11 @@ extension AppState {
         songTitle: String,
         playlist: PlaylistSummary
     ) -> DuplicateUserChoice {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Do not ask again".localized
-        alert.messageText = L10n.format("format.playlist.duplicate.singleTitle", songTitle, playlist.displayName)
-        alert.informativeText = "Add a copy of this track?".localized
-        alert.addButton(withTitle: "Add Copy".localized)
-        let cancelBtn = alert.addButton(withTitle: "Cancel".localized)
-        cancelBtn.keyEquivalent = "\u{1b}"
-
-        let response = alert.runModal()
-        if response == .alertFirstButtonReturn {
-            if alert.suppressionButton?.state == .on { duplicatePlaylistAction = .allow }
-            return .addAll
-        } else {
-            if alert.suppressionButton?.state == .on { duplicatePlaylistAction = .skip }
-            return .cancel
-        }
+        promptAddCopies(
+            message: L10n.format("format.playlist.duplicate.singleTitle", songTitle, playlist.displayName),
+            informativeText: "Add a copy of this track?".localized,
+            confirmTitle: "Add Copy".localized
+        )
     }
 
     @MainActor
@@ -142,24 +129,31 @@ extension AppState {
         count: Int,
         playlist: PlaylistSummary
     ) -> DuplicateUserChoice {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Do not ask again".localized
-        alert.messageText = L10n.format("format.playlist.duplicate.allTitle", count, playlist.displayName)
-        alert.informativeText = "Add copies of these tracks?".localized
-        alert.addButton(withTitle: "Add Copies".localized)
-        let cancelBtn = alert.addButton(withTitle: "Cancel".localized)
-        cancelBtn.keyEquivalent = "\u{1b}"
+        promptAddCopies(
+            message: L10n.format("format.playlist.duplicate.allTitle", count, playlist.displayName),
+            informativeText: "Add copies of these tracks?".localized,
+            confirmTitle: "Add Copies".localized
+        )
+    }
 
+    @MainActor
+    private func promptAddCopies(
+        message: String,
+        informativeText: String,
+        confirmTitle: String
+    ) -> DuplicateUserChoice {
+        let alert = NSAlert.makeSuppressible(
+            message: message,
+            informativeText: informativeText,
+            buttons: [confirmTitle, "Cancel".localized]
+        )
         let response = alert.runModal()
         if response == .alertFirstButtonReturn {
             if alert.suppressionButton?.state == .on { duplicatePlaylistAction = .allow }
             return .addAll
-        } else {
-            if alert.suppressionButton?.state == .on { duplicatePlaylistAction = .skip }
-            return .cancel
         }
+        if alert.suppressionButton?.state == .on { duplicatePlaylistAction = .skip }
+        return .cancel
     }
 
     @MainActor
@@ -168,22 +162,16 @@ extension AppState {
         totalCount: Int,
         playlist: PlaylistSummary
     ) -> DuplicateUserChoice {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Do not ask again".localized
-        alert.messageText = L10n.format(
-            "format.playlist.duplicate.multipleTitle",
-            duplicatesCount,
-            totalCount,
-            playlist.displayName
+        let alert = NSAlert.makeSuppressible(
+            message: L10n.format(
+                "format.playlist.duplicate.multipleTitle",
+                duplicatesCount,
+                totalCount,
+                playlist.displayName
+            ),
+            informativeText: "You can skip existing songs or add copies.".localized,
+            buttons: ["Skip Duplicates".localized, "Add All".localized, "Cancel".localized]
         )
-        alert.informativeText = "You can skip existing songs or add copies.".localized
-        alert.addButton(withTitle: "Skip Duplicates".localized)
-        alert.addButton(withTitle: "Add All".localized)
-        let cancelBtn = alert.addButton(withTitle: "Cancel".localized)
-        cancelBtn.keyEquivalent = "\u{1b}"
-
         let response = alert.runModal()
         if response == .alertFirstButtonReturn {
             if alert.suppressionButton?.state == .on { duplicatePlaylistAction = .skip }
@@ -194,5 +182,29 @@ extension AppState {
         } else {
             return .cancel
         }
+    }
+}
+
+extension NSAlert {
+    @MainActor
+    static func makeSuppressible(
+        message: String,
+        informativeText: String,
+        buttons: [String],
+        style: NSAlert.Style = .informational
+    ) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = message
+        alert.informativeText = informativeText
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Do not ask again".localized
+        for (index, title) in buttons.enumerated() {
+            let button = alert.addButton(withTitle: title)
+            if index == buttons.count - 1 {
+                button.keyEquivalent = "\u{1b}"
+            }
+        }
+        return alert
     }
 }

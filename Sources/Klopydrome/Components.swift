@@ -5,7 +5,6 @@ import AppKit
 enum Motion {
     static let hover = Animation.snappy(duration: 0.12, extraBounce: 0)
     static let expand = Animation.snappy(duration: 0.2, extraBounce: 0)
-    static let feedback = Animation.snappy(duration: 0.15, extraBounce: 0.1)
 
     static var enabled: Bool {
         !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -51,20 +50,8 @@ struct HoverFill: ViewModifier {
 }
 
 extension View {
-    func hoverFill() -> some View {
-        modifier(HoverFill())
-    }
-
-    func hoverFill(fill: Color) -> some View {
-        modifier(HoverFill(fill: fill))
-    }
-
-    func hoverFill(fill: Color, cornerRadius: CGFloat) -> some View {
+    func hoverFill(fill: Color = Color.primary.opacity(0.1), cornerRadius: CGFloat = 6) -> some View {
         modifier(HoverFill(fill: fill, cornerRadius: cornerRadius))
-    }
-
-    func hoverFill(cornerRadius: CGFloat) -> some View {
-        modifier(HoverFill(cornerRadius: cornerRadius))
     }
 }
 
@@ -73,50 +60,6 @@ extension View {
         self
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.top, topPadding)
-    }
-}
-
-struct SongMetadataGrid: View {
-    let song: SubsonicSong
-
-    private var rows: [(label: String, value: String?)] {
-        [
-            ("Album", song.album),
-            ("Artist", song.artist),
-            ("Album Artist", song.resolvedAlbumArtist),
-            ("Composer", song.resolvedComposer),
-            ("Year", song.year.map(String.init)),
-            ("Genre", song.genre),
-            ("Bitrate", song.bitRate.map { "\($0) kbps" }),
-            ("Format", song.suffix?.uppercased()),
-            ("Duration", song.duration.map { Player.format(seconds: Double($0)) }),
-            ("Track Number", song.track.map(String.init)),
-            ("Disc Number", song.discNumber.map(String.init)),
-            ("Size", song.size.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }),
-            ("Plays", song.playCount.map(String.init)),
-            ("Path", song.path),
-            ("MusicBrainz ID", song.musicBrainzId)
-        ]
-    }
-
-    var body: some View {
-        let items = rows
-        LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
-                  alignment: .leading, spacing: 16) {
-            ForEach(0..<items.count, id: \.self) { idx in
-                let row = items[idx]
-                if let value = row.value {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(row.label.localized)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(value)
-                            .font(.callout)
-                            .textSelection(.enabled)
-                    }
-                }
-            }
-        }
     }
 }
 

@@ -28,7 +28,6 @@ struct ServerConfig: Codable, Equatable {
     var lyricsFontSize: LyricsFontSize?
     var lyricsAnimationMotion: LyricsAnimationMotion?
     var lyricsBlurEnabled: Bool?
-    var lyricsCountdownEnabled: Bool?
     var lyricsDefaultOffset: Double?
     var autoReconnectEnabled: Bool?
     var forceOfflineMode: Bool?
@@ -64,7 +63,6 @@ extension ServerConfig {
     var effectiveLyricsFontSize: LyricsFontSize { lyricsFontSize ?? .standard }
     var effectiveLyricsAnimationMotion: LyricsAnimationMotion { lyricsAnimationMotion ?? .smooth }
     var effectiveLyricsBlurEnabled: Bool { lyricsBlurEnabled ?? true }
-    var effectiveLyricsCountdownEnabled: Bool { lyricsCountdownEnabled ?? true }
     var effectiveLyricsDefaultOffset: Double { lyricsDefaultOffset ?? 0.0 }
     var effectiveAutoReconnectEnabled: Bool { autoReconnectEnabled ?? true }
     var effectiveForceOfflineMode: Bool { forceOfflineMode ?? false }
@@ -85,7 +83,6 @@ extension ServerConfig {
         get { suppressOfflineActionWarning ?? false }
         set { suppressOfflineActionWarning = newValue }
     }
-    var effectiveSuppressPendingMutations: Bool { effectiveSuppressOfflinePrompts }
     var effectiveSuppressServerScanWarning: Bool {
         suppressServerScanWarning ?? false
     }
@@ -106,7 +103,7 @@ extension ServerConfig {
                      discordRichPresenceEnabled: nil, discordApplicationID: nil,
                      discordShowPaused: nil,
                      lyricsFontSize: nil, lyricsAnimationMotion: nil,
-                     lyricsBlurEnabled: nil, lyricsCountdownEnabled: nil,
+                     lyricsBlurEnabled: nil,
                      lyricsDefaultOffset: nil,
                      autoReconnectEnabled: nil, forceOfflineMode: nil,
                      downloadTranscoded: nil,

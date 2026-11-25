@@ -219,23 +219,14 @@ struct PlaylistTile: View {
                     .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
             }
         } trailingBadge: {
-            if hovering || isFollowed {
-                Button {
-                    app.toggleFollow(playlist)
-                } label: {
-                    Image(systemName: isFollowed ? "star.fill" : "star")
-                        .font(.system(size: 13))
-                        .foregroundStyle(isFollowed ? AMColor.accent : .white)
-                        .padding(5)
-                        .background(Circle().fill(.black.opacity(0.35)))
-                }
-                .buttonStyle(.plain)
-                .padding(6)
-                .help(isFollowed ? "Remove from Favorites".localized : "Add to Favorites".localized)
-                .accessibilityLabel(
-                    isFollowed ? "Remove from Favorites".localized : "Add to Favorites".localized
-                )
-                .transition(.opacity)
+            MediaCardFavoriteBadge(
+                isStarred: isFollowed,
+                visible: hovering || isFollowed,
+                accessibilityLabel: isFollowed
+                    ? "Remove from Favorites".localized
+                    : "Add to Favorites".localized
+            ) {
+                app.toggleFollow(playlist)
             }
         }
         .onHover { inside in
@@ -267,9 +258,9 @@ struct PlaylistTile: View {
         .contextMenu {
             PlaylistContextMenuItems(
                 playlist: playlist,
-                onRename: onRename ?? {},
-                onEditRules: onEditRules ?? {},
-                onDelete: onDelete ?? {}
+                onRename: onRename,
+                onEditRules: onEditRules,
+                onDelete: onDelete
             )
         }
     }

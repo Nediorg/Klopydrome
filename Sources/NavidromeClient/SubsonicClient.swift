@@ -297,6 +297,17 @@ public final class SubsonicClient: @unchecked Sendable {
         return try decodeAndReportEnvelope(from: data)
     }
 
+    @discardableResult
+    func requestFormOrGetEnvelope(
+        endpoint: String,
+        params: [URLQueryItem]
+    ) async throws -> SubsonicEnvelope {
+        if supportedExtensions.contains("formPost") {
+            return try await requestPostEnvelope(endpoint: endpoint, bodyParams: params)
+        }
+        return try await requestEnvelope(endpoint: endpoint, params: params)
+    }
+
     func decodeAndReportEnvelope(from data: Data) throws -> SubsonicEnvelope {
         do {
             let envelope = try decodeEnvelope(from: data)

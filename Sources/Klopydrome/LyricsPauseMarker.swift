@@ -250,16 +250,6 @@ struct LyricsPauseMarker: View {
 
     // MARK: - Static helpers (used by tests)
 
-    static func countdownProgress(at currentTime: Double, from start: Double, until end: Double) -> Double {
-        let duration = end - start
-        guard duration > 0 else { return currentTime >= end ? 1.0 : 0.0 }
-        let countdownWindow = min(3.0, max(0.5, duration))
-        let countdownStart = end - countdownWindow
-        guard currentTime >= countdownStart else { return 0.0 }
-        guard currentTime < end else { return 1.0 }
-        return min(max((currentTime - countdownStart) / countdownWindow, 0.0), 1.0)
-    }
-
     static func progress(at currentTime: Double, from start: Double, until end: Double) -> Double {
         guard end > start else { return currentTime >= end ? 1 : 0 }
         return min(max((currentTime - start) / (end - start), 0), 1)

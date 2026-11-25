@@ -351,16 +351,29 @@ final class PlaylistCacheTests: XCTestCase {
         XCTAssertEqual(app.player.queue.map(\.id), ["second"])
     }
 
-    func testPlaybackContextTracksPlaylistAndProvidesContextTitle() {
+    func testPlaybackContextTracksPlaylist() {
         let player = Player()
         let playlist = summary()
         player.playbackContext = .playlist(playlist)
 
         XCTAssertEqual(player.currentPlaylist?.id, playlist.id)
-        XCTAssertEqual(player.queueContextTitle, playlist.name)
 
         player.playbackContext = nil
         XCTAssertNil(player.currentPlaylist)
-        XCTAssertNil(player.queueContextTitle)
+    }
+
+    func testPlaylistDetailFromSummaryAndWithEntriesPreservesExpectedCounts() {
+        let baseSummary = summary(count: 10)
+        let withoutEntries = PlaylistDetail(summary: baseSummary)
+        XCTAssertEqual(withoutEntries.songCount, 10)
+        XCTAssertNil(withoutEntries.entry)
+
+        let progressiveChunk = [SubsonicSong(id: "s1", title: "One")]
+        let progressive = withoutEntries.withEntries(progressiveChunk, songCount: 10)
+        XCTAssertEqual(progressive.entry?.count, 1)
+        XCTAssertEqual(progressive.songCount, 10)
+
+        let finalized = progressive.withEntries(progressiveChunk)
+        XCTAssertEqual(finalized.songCount, 1)
     }
 }

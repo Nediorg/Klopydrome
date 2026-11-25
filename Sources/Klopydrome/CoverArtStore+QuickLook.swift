@@ -34,7 +34,7 @@ extension CoverArtStore {
         return dir
     }()
 
-    static let quickLookCandidateSizes = [1000, 720, 1200, 2048, 0, 750, 500, 360, 240, 200, 160, 80]
+    static let quickLookCandidateSizes = [1000, 720, 1200, 2048, 0, 750, 500, 480, 360, 240, 200, 160, 80]
     private static let maxTempCoverFiles = 20
 
     func cachedQuickLookFileURL(coverArt: String?, displayPixels: Int = 1000) -> URL? {
@@ -71,12 +71,6 @@ extension CoverArtStore {
         return nil
     }
 
-    func isFullCoverCached(coverArt: String?) async -> Bool {
-        guard let coverArt, !coverArt.isEmpty, let cache else { return false }
-        let fullKey = CacheManager.coverKey(coverArt: coverArt, size: 0)
-        return await cache.hasFile(for: .covers, key: fullKey)
-    }
-
     func quickLookFileURL(coverArt: String?, displayPixels: Int) async -> URL? {
         guard let coverArt, !coverArt.isEmpty else { return nil }
 
@@ -88,12 +82,6 @@ extension CoverArtStore {
         }
 
         return await optimizedCoverFileURL(coverArt: coverArt, displayPixels: displayPixels)
-    }
-
-    func cachedThumbnailFileURL(coverArt: String?, displayPixels: Int) async -> URL? {
-        await Task.detached(priority: .userInitiated) { [weak self] in
-            self?.cachedQuickLookFileURL(coverArt: coverArt, displayPixels: displayPixels)
-        }.value
     }
 
     func fullCoverFileURL(coverArt: String?) async -> URL? {

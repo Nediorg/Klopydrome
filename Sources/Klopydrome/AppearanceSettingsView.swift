@@ -13,7 +13,7 @@ struct AppearanceSettingsView: View {
         .formStyle(.grouped)
         .padding()
         .onChange(of: app.serverConfig) { _, _ in
-            app.saveSettings()
+            app.persist()
             app.configureCoverArt(client: app.client, cache: app.cache)
         }
     }

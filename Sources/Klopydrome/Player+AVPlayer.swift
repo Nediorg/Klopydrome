@@ -145,7 +145,8 @@ extension Player {
             if mpvSeekRestartActive && !mpvRestartStepped {
                 // New pipe not yet stepped — keep held target.
             } else if let held = heldSeekTarget {
-                if display >= held - 0.25 {
+                let elapsed = CFAbsoluteTimeGetCurrent() - heldSeekTargetTimestamp
+                if display >= held - 0.25 || elapsed > 3.0 {
                     heldSeekTarget = nil
                     currentTime = display
                 } else if currentTime < held {

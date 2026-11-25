@@ -194,34 +194,11 @@ struct ArtistInfoSheet: View {
     }
 
     static func cleanBiographyText(_ raw: String, lastFmUrl: String?) -> String {
-        var text = raw
-        if let lastFm = lastFmUrl, !lastFm.isEmpty {
-            text = text.replacingOccurrences(
-                of: "<a href=\"[^\"]+\">Read more on Last.fm</a>",
-                with: "[Read more on Last.fm](\(lastFm))",
-                options: .regularExpression
-            )
-            if !text.contains("[Read more on Last.fm]") {
-                text = text.replacingOccurrences(
-                    of: "Read more on Last.fm",
-                    with: "[Read more on Last.fm](\(lastFm))"
-                )
-            }
-        }
-        text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return text
+        LastFMText.clean(raw, lastFmUrl: lastFmUrl)
     }
 
     private func biographyText(_ raw: String) -> Text {
-        let cleaned = Self.cleanBiographyText(raw, lastFmUrl: artistInfo?.lastFmUrl)
-        if let attributed = try? AttributedString(
-            markdown: cleaned,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            return Text(attributed)
-        }
-        return Text(verbatim: cleaned)
+        LastFMText.markdownText(Self.cleanBiographyText(raw, lastFmUrl: artistInfo?.lastFmUrl))
     }
 
     private var linksSection: some View {

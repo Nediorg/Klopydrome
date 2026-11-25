@@ -287,10 +287,6 @@ extension Player {
         Self.format(seconds: currentTime)
     }
 
-    func formattedDuration() -> String {
-        Self.format(seconds: trackDuration)
-    }
-
     func formattedRemainingTime() -> String {
         guard trackDuration > 0 else { return "--:--" }
         let remaining = max(0, trackDuration - currentTime)

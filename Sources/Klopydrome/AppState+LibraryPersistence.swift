@@ -252,4 +252,60 @@ extension AppState {
             await persistGenresToDisk()
         }
     }
+
+    private static func albumDetailMetadataKey(for albumID: String) -> String { "detail_album_\(albumID)" }
+    private static func playlistDetailMetadataKey(for playlistID: String) -> String { "detail_playlist_\(playlistID)" }
+    private static func artistDetailMetadataKey(for artistID: String) -> String { "detail_artist_\(artistID)" }
+
+    func cachedAlbumDetail(for albumID: String) async -> AlbumDetail? {
+        if let memory = library.albumDetails[albumID] {
+            library.recordAlbumDetailAccess(albumID)
+            return memory
+        }
+        guard let cache,
+              let detail: AlbumDetail = await readCached(cache: cache, key: Self.albumDetailMetadataKey(for: albumID)) else {
+            return nil
+        }
+        library.albumDetails[albumID] = detail
+        library.recordAlbumDetailAccess(albumID)
+        return detail
+    }
+
+    func persistAlbumDetail(_ detail: AlbumDetail) async {
+        library.albumDetails[detail.id] = detail
+        library.recordAlbumDetailAccess(detail.id)
+        guard let cache else { return }
+        await writeCached(cache: cache, key: Self.albumDetailMetadataKey(for: detail.id), value: detail)
+    }
+
+    func cachedPlaylistDetailFromDisk(for playlistID: String) async -> PlaylistDetail? {
+        guard let cache else { return nil }
+        return await readCached(cache: cache, key: Self.playlistDetailMetadataKey(for: playlistID))
+    }
+
+    func persistPlaylistDetailToDisk(_ detail: PlaylistDetail) async {
+        guard let cache else { return }
+        await writeCached(cache: cache, key: Self.playlistDetailMetadataKey(for: detail.id), value: detail)
+    }
+
+    func cachedArtistDetail(for artistID: String) async -> ArtistDetail? {
+        if let memory = library.artistDetails[artistID] {
+            library.recordArtistDetailAccess(artistID)
+            return memory
+        }
+        guard let cache,
+              let detail: ArtistDetail = await readCached(cache: cache, key: Self.artistDetailMetadataKey(for: artistID)) else {
+            return nil
+        }
+        library.artistDetails[artistID] = detail
+        library.recordArtistDetailAccess(artistID)
+        return detail
+    }
+
+    func persistArtistDetail(_ detail: ArtistDetail) async {
+        library.artistDetails[detail.id] = detail
+        library.recordArtistDetailAccess(detail.id)
+        guard let cache else { return }
+        await writeCached(cache: cache, key: Self.artistDetailMetadataKey(for: detail.id), value: detail)
+    }
 }

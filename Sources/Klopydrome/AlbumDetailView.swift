@@ -393,7 +393,7 @@ extension AlbumDetailView {
             guard !Task.isCancelled else { return }
             detail = loadedDetail
             albumInfo = loadedInfo
-            cachedNotesText = loadedInfo?.notes.flatMap { Self.cleanNotesText($0, lastFmUrl: loadedInfo?.lastFmUrl) }
+            cachedNotesText = loadedInfo?.notes.flatMap { LastFMText.cleanOrNil($0, lastFmUrl: loadedInfo?.lastFmUrl) }
             await app.persistAlbumDetail(loadedDetail)
             await app.persistOfflineAlbumDetail(loadedDetail)
         } catch {
@@ -412,7 +412,7 @@ extension AlbumDetailView {
                 .font(.title3.bold())
 
             VStack(alignment: .leading, spacing: 6) {
-                notesText(cleanedNotes)
+                LastFMText.markdownText(cleanedNotes)
                     .font(.callout)
                     .foregroundStyle(AMColor.secondaryText)
                     .lineSpacing(3)
@@ -432,33 +432,5 @@ extension AlbumDetailView {
             }
         }
         .padding(.top, 4)
-    }
-
-    private func notesText(_ cleaned: String) -> Text {
-        if let attributed = try? AttributedString(
-            markdown: cleaned,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            return Text(attributed)
-        }
-        return Text(verbatim: cleaned)
-    }
-
-    private static func cleanNotesText(_ raw: String, lastFmUrl: String?) -> String? {
-        var text = raw
-        if let lastFm = lastFmUrl, !lastFm.isEmpty {
-            text = text.replacingOccurrences(
-                of: "<a href=\"[^\"]+\">Read more on Last.fm</a>",
-                with: "[Read more on Last.fm](\(lastFm))",
-                options: .regularExpression
-            )
-            text = text.replacingOccurrences(
-                of: "Read more on Last.fm",
-                with: "[Read more on Last.fm](\(lastFm))"
-            )
-        }
-        text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : text
     }
 }

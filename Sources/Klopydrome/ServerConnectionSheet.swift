@@ -29,43 +29,6 @@ struct ServerDraft: Equatable {
     }
 }
 
-enum LoginServerScheme: String, CaseIterable, Identifiable {
-    case https
-    case http
-
-    var id: String { rawValue }
-    var prefix: String { "\(rawValue)://" }
-}
-
-struct LoginServerAddress: Equatable {
-    var scheme: LoginServerScheme
-    var host: String
-
-    init(scheme: LoginServerScheme = .https, host: String) {
-        self.scheme = scheme
-        self.host = host
-    }
-
-    init(url: String) {
-        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lowercased = trimmed.lowercased()
-        if lowercased.hasPrefix(LoginServerScheme.http.prefix) {
-            scheme = .http
-            host = String(trimmed.dropFirst(LoginServerScheme.http.prefix.count))
-        } else if lowercased.hasPrefix(LoginServerScheme.https.prefix) {
-            scheme = .https
-            host = String(trimmed.dropFirst(LoginServerScheme.https.prefix.count))
-        } else {
-            scheme = .https
-            host = trimmed
-        }
-    }
-
-    var url: String {
-        scheme.prefix + host.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
-
 struct ServerConnectionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var app

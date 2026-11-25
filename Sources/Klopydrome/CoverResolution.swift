@@ -29,6 +29,7 @@ enum CoverResolution: String, Codable, CaseIterable, Identifiable {
     }
 
     static let buckets = [240, 480, 720, 1000]
+    static let diskFallbackSizes = [0, 2048, 1200, 1000, 750, 720, 500, 480, 360, 240, 200, 160, 80]
 
     private static func bucketed(_ pixels: Int, cap: Int) -> Int {
         let target = min(max(1, pixels), cap)

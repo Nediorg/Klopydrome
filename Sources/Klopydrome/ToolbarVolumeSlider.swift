@@ -69,22 +69,7 @@ struct ToolbarVolumeSlider: View {
                 )
             }
         }
-        .focusable()
-        .onKeyPress(.leftArrow) {
-            value = max(0, value - 0.05)
-            return .handled
-        }
-        .onKeyPress(.rightArrow) {
-            value = min(1, value + 0.05)
-            return .handled
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Volume".localized)
-        .accessibilityValue(Double(value).formatted(.percent.precision(.fractionLength(0))))
-        .accessibilityAdjustableAction { direction in
-            let delta: Float = direction == .increment ? 0.05 : -0.05
-            value = min(max(value + delta, 0), 1)
-        }
+        .volumeSliderAccessibility(value: $value)
     }
 
     private var activeGrayColor: Color {

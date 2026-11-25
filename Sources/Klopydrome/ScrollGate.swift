@@ -53,7 +53,3 @@ final class ScrollGate {
         }
     }
 }
-
-final class HoverTracker {
-    var isInside = false
-}

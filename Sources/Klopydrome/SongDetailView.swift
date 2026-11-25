@@ -76,3 +76,47 @@ struct SongDetailView: View {
             .frame(maxWidth: 620)
     }
 }
+
+struct SongMetadataGrid: View {
+    let song: SubsonicSong
+
+    private var rows: [(label: String, value: String?)] {
+        [
+            ("Album", song.album),
+            ("Artist", song.artist),
+            ("Album Artist", song.resolvedAlbumArtist),
+            ("Composer", song.resolvedComposer),
+            ("Year", song.year.map(String.init)),
+            ("Genre", song.genre),
+            ("Bitrate", song.bitRate.map { "\($0) kbps" }),
+            ("Format", song.suffix?.uppercased()),
+            ("Duration", song.duration.map { Player.format(seconds: Double($0)) }),
+            ("Track Number", song.track.map(String.init)),
+            ("Disc Number", song.discNumber.map(String.init)),
+            ("Size", song.size.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }),
+            ("Plays", song.playCount.map(String.init)),
+            ("Path", song.path),
+            ("MusicBrainz ID", song.musicBrainzId)
+        ]
+    }
+
+    var body: some View {
+        let items = rows
+        LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
+                  alignment: .leading, spacing: 16) {
+            ForEach(0..<items.count, id: \.self) { idx in
+                let row = items[idx]
+                if let value = row.value {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.label.localized)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(value)
+                            .font(.callout)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+        }
+    }
+}

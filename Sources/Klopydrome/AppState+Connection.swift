@@ -114,9 +114,9 @@ extension AppState {
             )
         } catch {
             guard epoch == activeSessionEpoch else { throw error }
-            connectionError = error.localizedDescription
             if !wasOffline {
                 self.client = nil
+                self.navidrome = nil
             }
             throw error
         }
@@ -268,7 +268,6 @@ extension AppState {
         guard epoch == activeSessionEpoch else { return }
         await applyCacheLimits()
         guard epoch == activeSessionEpoch else { return }
-        self.connectionError = nil
         persist()
         persistSessionCredentials(profile: profile, password: config.password)
         if queuePersistenceEnabled {

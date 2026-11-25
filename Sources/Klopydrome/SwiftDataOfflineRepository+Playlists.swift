@@ -45,7 +45,7 @@ extension SwiftDataOfflineRepository {
             id: detail.id,
             name: detail.name ?? "Untitled".localized
         )
-        updatePlaylistDetailMetadata(playlist, from: detail)
+        updatePlaylistMetadata(playlist, from: detail.summary)
 
         for entry in playlist.entries {
             modelContext.delete(entry)
@@ -232,19 +232,6 @@ extension SwiftDataOfflineRepository {
         model.isPublic = summary.isPublic ?? model.isPublic
         model.isReadonly = summary.isReadonly ?? model.isReadonly
         model.validUntil = summary.validUntil ?? model.validUntil
-        model.updatedAt = Date()
-    }
-
-    private func updatePlaylistDetailMetadata(_ model: OfflinePlaylist, from detail: PlaylistDetail) {
-        model.name = detail.name ?? model.name
-        model.comment = detail.comment ?? model.comment
-        model.owner = detail.owner ?? model.owner
-        model.coverArt = detail.coverArt ?? model.coverArt
-        model.songCount = detail.songCount ?? model.songCount
-        model.duration = detail.duration ?? model.duration
-        model.created = detail.created ?? model.created
-        model.changed = detail.changed ?? model.changed
-        model.isPublic = detail.isPublic ?? model.isPublic
         model.updatedAt = Date()
     }
 

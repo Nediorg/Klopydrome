@@ -37,14 +37,18 @@ extension SwiftDataOfflineRepository {
         }
     }
 
-    public static func makeDefault(serverHost: String) throws -> SwiftDataOfflineRepository {
-        let schema = Schema([
+    private static var offlineSchema: Schema {
+        Schema([
             OfflineArtist.self,
             OfflineAlbum.self,
             OfflineTrack.self,
             OfflinePlaylist.self,
             OfflinePlaylistEntry.self
         ])
+    }
+
+    public static func makeDefault(serverHost: String) throws -> SwiftDataOfflineRepository {
+        let schema = offlineSchema
         let storeLocation = storeURL(forServer: serverHost)
         let config = ModelConfiguration(schema: schema, url: storeLocation)
         do {
@@ -70,13 +74,7 @@ extension SwiftDataOfflineRepository {
     }
 
     public static func makeInMemory() throws -> SwiftDataOfflineRepository {
-        let schema = Schema([
-            OfflineArtist.self,
-            OfflineAlbum.self,
-            OfflineTrack.self,
-            OfflinePlaylist.self,
-            OfflinePlaylistEntry.self
-        ])
+        let schema = offlineSchema
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: schema, configurations: [config])
         return SwiftDataOfflineRepository(modelContainer: container)

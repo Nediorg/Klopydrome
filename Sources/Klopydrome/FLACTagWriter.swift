@@ -43,38 +43,22 @@ enum FLACTagWriter {
         audioStartOffset: UInt64,
         sourceURL: URL
     ) throws {
-        let tempURL = sourceURL.deletingLastPathComponent()
-            .appendingPathComponent(".\(UUID().uuidString).flac")
-        defer { try? FileManager.default.removeItem(at: tempURL) }
+        try AudioMetadataWriter.rewriteAtomically(at: sourceURL, fileExtension: "flac") { writer in
+            try writer.write(contentsOf: Data([0x66, 0x4C, 0x61, 0x43]))
 
-        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
-        let writer = try FileHandle(forWritingTo: tempURL)
-        defer { try? writer.close() }
+            let vorbisComment = buildVorbisComment(from: metadata)
+            let pictureBlock = metadata.coverArtData.flatMap {
+                buildPictureBlock(imageData: $0, mimeType: metadata.coverArtMimeType ?? "image/jpeg")
+            }
 
-        try writer.write(contentsOf: Data([0x66, 0x4C, 0x61, 0x43]))
-
-        let vorbisComment = buildVorbisComment(from: metadata)
-        let pictureBlock = metadata.coverArtData.flatMap {
-            buildPictureBlock(imageData: $0, mimeType: metadata.coverArtMimeType ?? "image/jpeg")
+            let hasPicture = pictureBlock != nil
+            try writeBlock(writer: writer, type: 0, isLast: false, data: streamInfo)
+            try writeBlock(writer: writer, type: 4, isLast: !hasPicture, data: vorbisComment)
+            if let pictureBlock {
+                try writeBlock(writer: writer, type: 6, isLast: true, data: pictureBlock)
+            }
+            try AudioMetadataWriter.copyRemainder(from: sourceURL, offset: audioStartOffset, to: writer)
         }
-
-        let hasPicture = pictureBlock != nil
-        try writeBlock(writer: writer, type: 0, isLast: false, data: streamInfo)
-        try writeBlock(writer: writer, type: 4, isLast: !hasPicture, data: vorbisComment)
-        if let pictureBlock {
-            try writeBlock(writer: writer, type: 6, isLast: true, data: pictureBlock)
-        }
-
-        let reader = try FileHandle(forReadingFrom: sourceURL)
-        defer { try? reader.close() }
-        try reader.seek(toOffset: audioStartOffset)
-        while true {
-            let chunk = try reader.read(upToCount: 256 * 1024) ?? Data()
-            if chunk.isEmpty { break }
-            try writer.write(contentsOf: chunk)
-        }
-        try writer.synchronize()
-        _ = try FileManager.default.replaceItemAt(sourceURL, withItemAt: tempURL)
     }
 
     private static func writeBlock(writer: FileHandle, type: UInt8, isLast: Bool, data: Data) throws {
@@ -101,16 +85,13 @@ enum FLACTagWriter {
 
         var out = Data()
         let vendor = "Klopydrome"
-        var vendorLen = UInt32(vendor.utf8.count).littleEndian
-        out.append(Data(bytes: &vendorLen, count: 4))
+        out.appendLittleEndian(UInt32(vendor.utf8.count))
         out.append(Data(vendor.utf8))
 
-        var countLE = UInt32(entries.count).littleEndian
-        out.append(Data(bytes: &countLE, count: 4))
+        out.appendLittleEndian(UInt32(entries.count))
         for entry in entries {
             let entryBytes = Data(entry.utf8)
-            var lenLE = UInt32(entryBytes.count).littleEndian
-            out.append(Data(bytes: &lenLE, count: 4))
+            out.appendLittleEndian(UInt32(entryBytes.count))
             out.append(entryBytes)
         }
         return out
@@ -118,22 +99,15 @@ enum FLACTagWriter {
 
     private static func buildPictureBlock(imageData: Data, mimeType: String) -> Data {
         var out = Data()
-        var typeBE = UInt32(3).bigEndian
-        out.append(Data(bytes: &typeBE, count: 4))
+        out.appendBigEndian(UInt32(3))
 
         let mimeBytes = Data(mimeType.utf8)
-        var mimeLenBE = UInt32(mimeBytes.count).bigEndian
-        out.append(Data(bytes: &mimeLenBE, count: 4))
+        out.appendBigEndian(UInt32(mimeBytes.count))
         out.append(mimeBytes)
 
-        var descLenBE = UInt32(0).bigEndian
-        out.append(Data(bytes: &descLenBE, count: 4))
-
-        let zeros = [UInt8](repeating: 0, count: 16)
-        out.append(contentsOf: zeros)
-
-        var imgLenBE = UInt32(imageData.count).bigEndian
-        out.append(Data(bytes: &imgLenBE, count: 4))
+        out.appendBigEndian(UInt32(0))
+        out.append(contentsOf: [UInt8](repeating: 0, count: 16))
+        out.appendBigEndian(UInt32(imageData.count))
         out.append(imageData)
         return out
     }

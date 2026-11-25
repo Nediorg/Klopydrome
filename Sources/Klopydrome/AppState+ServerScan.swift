@@ -9,22 +9,17 @@ extension AppState {
             return true
         }
         NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = "Scan Library?".localized
-        alert.informativeText =
-            "This process may take some time and will update content on the server. Continue?".localized
-        alert.addButton(withTitle: "Refresh".localized)
-        let cancel = alert.addButton(withTitle: "Cancel".localized)
-        cancel.keyEquivalent = "\u{1b}"
-
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Do not ask again".localized
+        let alert = NSAlert.makeSuppressible(
+            message: "Scan Library?".localized,
+            informativeText:
+                "This process may take some time and will update content on the server. Continue?".localized,
+            buttons: ["Refresh".localized, "Cancel".localized]
+        )
 
         let response = alert.runModal()
         if alert.suppressionButton?.state == .on {
             serverConfig.suppressServerScanWarning = true
-            saveSettings()
+            persist()
         }
         return response == .alertFirstButtonReturn
     }
@@ -47,12 +42,9 @@ extension AppState {
     func triggerServerScan() async {
         guard let client, !isOfflineSession else { return }
         guard confirmServerScan() else { return }
-        do {
-            let status = try await client.startScan()
+        if let status = try? await client.startScan() {
             isServerScanning = status.scanning
             startScanStatusPolling()
-        } catch {
-            connectionError = error.localizedDescription
         }
     }
 

@@ -118,25 +118,19 @@ public actor SwiftDataOfflineRepository: OfflineRepository {
     }
 
     public func clearAll() async throws {
-        let entries = try modelContext.fetch(FetchDescriptor<OfflinePlaylistEntry>())
-        for entry in entries { modelContext.delete(entry) }
-
-        let playlists = try modelContext.fetch(FetchDescriptor<OfflinePlaylist>())
-        for playlist in playlists { modelContext.delete(playlist) }
-
-        let tracks = try modelContext.fetch(FetchDescriptor<OfflineTrack>())
-        for track in tracks { modelContext.delete(track) }
-
-        let albums = try modelContext.fetch(FetchDescriptor<OfflineAlbum>())
-        for album in albums { modelContext.delete(album) }
-
-        let artists = try modelContext.fetch(FetchDescriptor<OfflineArtist>())
-        for artist in artists { modelContext.delete(artist) }
-
+        try deleteAll(OfflinePlaylistEntry.self)
+        try deleteAll(OfflinePlaylist.self)
+        try deleteAll(OfflineTrack.self)
+        try deleteAll(OfflineAlbum.self)
+        try deleteAll(OfflineArtist.self)
         try modelContext.save()
     }
 
-    public func clearMemoryCache() async {}
+    private func deleteAll<T: PersistentModel>(_ type: T.Type) throws {
+        for item in try modelContext.fetch(FetchDescriptor<T>()) {
+            modelContext.delete(item)
+        }
+    }
 }
 
 extension SwiftDataOfflineRepository {

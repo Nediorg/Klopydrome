@@ -28,17 +28,14 @@ extension AppState {
     func beginAutomaticPlaybackCache(for song: SubsonicSong, streamURL: URL? = nil) -> URL? {
         cancelAutomaticPlaybackCache()
         guard serverConfig.cacheEnabled, usesMPVEngine, !isCached(song),
-              let cache else { return nil }
+              cache != nil else { return nil }
         if let streamURL,
            URLComponents(url: streamURL, resolvingAgainstBaseURL: false)?
                .queryItems?.contains(where: { $0.name == "timeOffset" }) == true {
             return nil
         }
 
-        let directory = stagingDirectory ?? cache.directory(for: .streams)
-            .deletingLastPathComponent()
-            .appendingPathComponent("staging", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard let directory = stagingDirectory else { return nil }
         let temporaryURL = directory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension(effectiveSuffix(for: song))
@@ -216,11 +213,6 @@ extension AppState {
         try? await offlineRepository.saveAlbumDetail(detail)
     }
 
-    func persistOfflinePlaylistDetail(_ detail: PlaylistDetail) async {
-        guard let offlineRepository else { return }
-        try? await offlineRepository.savePlaylistDetail(detail)
-    }
-
     func offlineAlbumDetail(for albumID: String) async -> AlbumDetail? {
         if let offlineRepository,
            let detail = try? await offlineRepository.fetchAlbumDetail(id: albumID) {
@@ -294,7 +286,6 @@ extension AppState {
 
         client = nil
         navidrome = nil
-        connectionError = nil
         updateConnectionState(.manualOffline)
 
         let storageKey = effectiveStorageKey
@@ -425,11 +416,17 @@ extension AppState {
         .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
     }
 
-    var shouldShowLoginView: Bool {
-        isAddingServer || (
-            !isLaunching &&
-            connectionState == .unconfigured &&
-            !isSwitchingServer
-        )
+    func offlineGenres(from songs: [SubsonicSong]) -> [Genre] {
+        var counts: [String: Int] = [:]
+        for song in songs {
+            guard let rawGenre = song.genre?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawGenre.isEmpty else {
+                continue
+            }
+            counts[rawGenre, default: 0] += 1
+        }
+        return counts.map { name, count in
+            Genre(value: name, songCount: count, albumCount: nil)
+        }
     }
 }

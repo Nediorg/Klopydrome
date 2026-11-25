@@ -44,7 +44,7 @@ struct GeneralSettingsView: View {
             }
         }
         .onChange(of: app.serverConfig) { _, _ in
-            app.saveSettings()
+            app.persist()
             app.refreshDiscordRichPresence()
         }
     }
@@ -105,7 +105,7 @@ struct GeneralSettingsView: View {
                     get: { !app.serverConfig.effectiveSuppressOfflinePrompts },
                     set: { newValue in
                         app.serverConfig.effectiveSuppressOfflinePrompts = !newValue
-                        app.saveSettings()
+                        app.persist()
                     }
                 )
             )

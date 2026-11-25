@@ -274,35 +274,8 @@ extension AppState {
         playlist: PlaylistSummary,
         songs: [SubsonicSong]
     ) -> PlaylistDetail {
-        let source = header ?? PlaylistDetail(
-            id: playlist.id,
-            name: playlist.name,
-            comment: playlist.comment,
-            owner: playlist.owner,
-            coverArt: playlist.coverArt,
-            songCount: playlist.songCount,
-            duration: playlist.duration,
-            created: playlist.created,
-            changed: playlist.changed,
-            isPublic: playlist.isPublic,
-            isReadonly: playlist.isReadonly,
-            validUntil: playlist.validUntil
-        )
-        return PlaylistDetail(
-            id: source.id,
-            name: source.name,
-            comment: source.comment,
-            owner: source.owner,
-            coverArt: source.coverArt,
-            songCount: source.songCount,
-            duration: source.duration,
-            created: source.created,
-            changed: source.changed,
-            isPublic: source.isPublic,
-            isReadonly: source.isReadonly,
-            validUntil: source.validUntil,
-            entry: songs
-        )
+        let source = header ?? PlaylistDetail(summary: playlist)
+        return source.withEntries(songs, songCount: source.songCount)
     }
 
     func simulatePlaylistLoadError(for playlistID: String, message: String) {

@@ -80,7 +80,7 @@ struct PlayerHeaderBar: View {
                 .opacity(showBack ? 1 : 0)
                 .allowsHitTesting(showBack)
                 .accessibilityHidden(!showBack)
-            TransportControls(style: .toolbar)
+            TransportControls()
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -196,5 +196,76 @@ private struct ToolbarVolumeControl: View {
                 player.volume = 1
             }
         }
+    }
+}
+
+struct DownloadsToolbarButton: View {
+    @Environment(AppState.self) private var app
+    @Binding var showDownloads: Bool
+
+    var body: some View {
+        Group {
+            if app.hasDownloadContent {
+                let overallProgress = app.overallDownloadProgress
+                Button {
+                    showDownloads.toggle()
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 14))
+                            .foregroundStyle(showDownloads ? AMColor.accent : Color.secondary)
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(Color.secondary.opacity(0.25))
+                                if let progress = overallProgress {
+                                    Rectangle()
+                                        .fill(AMColor.accent)
+                                        .frame(width: geo.size.width * progress)
+                                }
+                            }
+                            .clipShape(Capsule())
+                        }
+                        .frame(height: 2)
+                        .opacity(overallProgress != nil ? 1 : 0)
+                    }
+                    .frame(width: 24, height: 30)
+                    .hoverFill()
+                }
+                .buttonStyle(.plain)
+                .help("Downloads".localized)
+                .accessibilityLabel("Downloads".localized)
+                .popover(isPresented: $showDownloads, arrowEdge: .bottom) {
+                    DownloadsPopoverView()
+                }
+            }
+        }
+        .animation(.snappy(duration: 0.15), value: app.hasDownloadContent)
+    }
+}
+
+struct VolumeEdgeButton: View {
+    private static let hitBoxSide: CGFloat = 28
+
+    let systemImage: String
+    let label: String
+    var symbolOffset: CGFloat = 0
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.caption)
+                .foregroundStyle(isHovering ? Color.primary.opacity(0.9) : Color.secondary)
+                .offset(x: symbolOffset)
+                .frame(width: Self.hitBoxSide, height: Self.hitBoxSide)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .help(label)
+        .accessibilityLabel(label)
     }
 }

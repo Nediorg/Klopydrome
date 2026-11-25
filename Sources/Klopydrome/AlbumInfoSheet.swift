@@ -337,26 +337,10 @@ extension AlbumInfoSheet {
     }
 
     private func metaRow(_ label: String, value: String?) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(label)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(width: 140, alignment: .trailing)
-            Text(value ?? "—")
-                .font(.callout)
-                .foregroundStyle(value == nil ? .tertiary : .primary)
-                .textSelection(.enabled)
-            Spacer()
-        }
+        InfoMetaRow(label: label, value: value, spacing: 10)
     }
 
     var footer: some View {
-        HStack {
-            Spacer()
-            Button("Done".localized) {
-                close()
-            }
-            .keyboardShortcut(.defaultAction)
-        }
+        InfoSheetFooter(onClose: close)
     }
 }

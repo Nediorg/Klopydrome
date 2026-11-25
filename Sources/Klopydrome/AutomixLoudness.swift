@@ -42,10 +42,6 @@ enum AutomixLoudness {
         return String(format: "%.1f", value)
     }
 
-    static func linearGain(forDecibels decibels: Float) -> Float {
-        pow(10, decibels / 20)
-    }
-
     static func mpvOptions(
         replayGainMode: ReplayGainMode,
         preampDB: Float,
@@ -93,5 +89,50 @@ enum AutomixLoudness {
             gain = min(gain, maxGain)
         }
         return min(24.0, max(-60.0, gain))
+    }
+}
+
+enum SilenceTrimMode: String, Codable, CaseIterable, Identifiable {
+    case off
+    case light
+    case strong
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .off: return "Off"
+        case .light: return "Light"
+        case .strong: return "Strong"
+        }
+    }
+
+    func mpvAudioFilterOption() -> String? {
+        switch self {
+        case .off:
+            return nil
+        case .light:
+            return "lavfi=[silenceremove=stop_periods=1:stop_threshold=-60dB:stop_duration=1]"
+        case .strong:
+            return "lavfi=[silenceremove=stop_periods=1:stop_threshold=-50dB:stop_duration=0.5]"
+        }
+    }
+}
+
+extension Player {
+    func configureReplayGain(mode: ReplayGainMode, preampDB: Float) {
+        let safePreamp = AutomixLoudness.clampPreamp(preampDB)
+        replayGainMode = mode
+        replayGainPreampDB = safePreamp
+        mpvEngine.replayGainMode = mode
+        mpvEngine.replayGainPreampDB = safePreamp
+        crossfadeEngine?.replayGainMode = mode
+        crossfadeEngine?.replayGainPreampDB = safePreamp
+    }
+
+    func configureSilenceTrim(mode: SilenceTrimMode) {
+        silenceTrimMode = mode
+        mpvEngine.silenceTrimMode = mode
+        crossfadeEngine?.silenceTrimMode = mode
     }
 }

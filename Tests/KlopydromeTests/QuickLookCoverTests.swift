@@ -175,9 +175,6 @@ final class QuickLookCoverTests: XCTestCase {
         let fullKey = CacheManager.coverKey(coverArt: coverId, size: 0)
         _ = try await cache.write(data: dummyData, to: .covers, key: fullKey)
 
-        let isCached = await store.isFullCoverCached(coverArt: coverId)
-        XCTAssertTrue(isCached)
-
         let url = await store.fullCoverFileURL(coverArt: coverId)
         XCTAssertNotNil(url)
         if let url {

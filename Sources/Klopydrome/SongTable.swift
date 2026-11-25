@@ -21,6 +21,14 @@ enum SongColumn: String, CaseIterable, Hashable, Identifiable {
 
     static let defaults: Set<SongColumn> = [.title, .cloud, .duration, .artist, .album, .genre, .favorite, .plays]
 
+    static func defaultCustomization() -> TableColumnCustomization<SubsonicSong> {
+        var customization = TableColumnCustomization<SubsonicSong>()
+        for column in SongColumn.allCases {
+            customization[visibility: column.id] = defaults.contains(column) ? .visible : .hidden
+        }
+        return customization
+    }
+
     var title: String {
         switch self {
         case .title: return "Title".localized

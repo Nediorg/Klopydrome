@@ -41,17 +41,16 @@ extension CoverArtStore {
         return outcome
     }
 
-    private static let candidateFallbackSizes = [0, 2048, 1200, 1000, 750, 720, 500, 480, 360, 240, 200, 160, 80]
-
     func findAnyCachedCoverOnDisk(coverArt: String, requestedSize: Int?) async -> NSImage? {
         guard let cache else { return nil }
+        let fallbackSizes = CoverResolution.diskFallbackSizes
         let candidates: [Int]
         if let requested = requestedSize, requested > 0 {
-            let larger = Self.candidateFallbackSizes.filter { $0 > requested }.sorted()
-            let smaller = Self.candidateFallbackSizes.filter { $0 > 0 && $0 < requested }.sorted(by: >)
-            candidates = larger + (Self.candidateFallbackSizes.contains(0) ? [0] : []) + smaller
+            let larger = fallbackSizes.filter { $0 > requested }.sorted()
+            let smaller = fallbackSizes.filter { $0 > 0 && $0 < requested }.sorted(by: >)
+            candidates = larger + (fallbackSizes.contains(0) ? [0] : []) + smaller
         } else {
-            candidates = Self.candidateFallbackSizes.filter { $0 > 0 }.sorted(by: >)
+            candidates = fallbackSizes.filter { $0 > 0 }.sorted(by: >)
         }
         let keys = candidates.map { CacheManager.coverKey(coverArt: coverArt, size: $0) }
         guard let match = await cache.firstExistingData(for: .covers, keys: keys),

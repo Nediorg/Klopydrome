@@ -176,7 +176,7 @@ final class SmartQueryTests: XCTestCase {
             "sort": .string("-rating,title"),
             "limit": .number(42)
         ])
-        let query = try XCTUnwrap(SmartQuery(ndjson: ndjson))
+        let query = try SmartQuery(decodingNDJSON: ndjson)
         XCTAssertTrue(query.root.isGroup)
         XCTAssertEqual(query.root.children[0].op, .gt)
         XCTAssertEqual(query.sort, "-rating,title")

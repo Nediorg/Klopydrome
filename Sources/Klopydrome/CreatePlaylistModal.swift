@@ -243,8 +243,9 @@ struct CreatePlaylistModal: View {
                 )
                 playlistId = created?.id
             }
-            if let playlistId, let coverData = await selectedCoverPNG() {
-                try? await app.client?.uploadPlaylistCover(playlistId: playlistId, imageData: coverData)
+            if let playlistId, let coverData = await selectedCoverPNG(),
+               let navidrome = app.navidrome,
+               (try? await navidrome.uploadPlaylistCover(playlistId: playlistId, imageData: coverData)) != nil {
                 CoverArtStore.shared.clearMemoryCache()
                 await app.cache?.removeFile(for: .covers, key: playlistId)
                 await app.cache?.removeFile(for: .covers, key: "pl-\(playlistId)")

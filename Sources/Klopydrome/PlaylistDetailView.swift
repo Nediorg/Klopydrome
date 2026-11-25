@@ -302,20 +302,7 @@ extension PlaylistDetailView {
     }
 
     var currentDetail: PlaylistDetail {
-        state?.detail ?? PlaylistDetail(
-            id: playlist.id,
-            name: playlist.name,
-            comment: playlist.comment,
-            owner: playlist.owner,
-            coverArt: playlist.coverArt,
-            songCount: playlist.songCount,
-            duration: playlist.duration,
-            created: playlist.created,
-            changed: playlist.changed,
-            isPublic: playlist.isPublic,
-            isReadonly: playlist.isReadonly,
-            validUntil: playlist.validUntil
-        )
+        state?.detail ?? PlaylistDetail(summary: playlist)
     }
 
     func header(_ detail: PlaylistDetail) -> some View {

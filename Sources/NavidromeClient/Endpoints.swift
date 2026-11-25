@@ -131,27 +131,19 @@ public extension SubsonicClient {
     }
 
     func star(songIds: [String] = [], albumIds: [String] = [], artistIds: [String] = []) async throws {
-        var params: [URLQueryItem] = []
-        songIds.forEach { params.append(URLQueryItem(name: "id", value: $0)) }
-        albumIds.forEach { params.append(URLQueryItem(name: "albumId", value: $0)) }
-        artistIds.forEach { params.append(URLQueryItem(name: "artistId", value: $0)) }
-        if supportedExtensions.contains("formPost") {
-            _ = try await requestPostEnvelope(endpoint: "star", bodyParams: params)
-        } else {
-            _ = try await requestEnvelope(endpoint: "star", params: params)
-        }
+        try await setStarred(true, songIds: songIds, albumIds: albumIds, artistIds: artistIds)
     }
 
     func unstar(songIds: [String] = [], albumIds: [String] = [], artistIds: [String] = []) async throws {
+        try await setStarred(false, songIds: songIds, albumIds: albumIds, artistIds: artistIds)
+    }
+
+    private func setStarred(_ starred: Bool, songIds: [String], albumIds: [String], artistIds: [String]) async throws {
         var params: [URLQueryItem] = []
         songIds.forEach { params.append(URLQueryItem(name: "id", value: $0)) }
         albumIds.forEach { params.append(URLQueryItem(name: "albumId", value: $0)) }
         artistIds.forEach { params.append(URLQueryItem(name: "artistId", value: $0)) }
-        if supportedExtensions.contains("formPost") {
-            _ = try await requestPostEnvelope(endpoint: "unstar", bodyParams: params)
-        } else {
-            _ = try await requestEnvelope(endpoint: "unstar", params: params)
-        }
+        try await requestFormOrGetEnvelope(endpoint: starred ? "star" : "unstar", params: params)
     }
 
     func setRating(_ rating: Int, id: String) async throws {
@@ -231,12 +223,7 @@ public extension SubsonicClient {
     func createPlaylist(name: String, songIds: [String] = []) async throws -> PlaylistDetail {
         var params = [URLQueryItem(name: "name", value: name)]
         songIds.forEach { params.append(URLQueryItem(name: "songId", value: $0)) }
-        let envelope: SubsonicEnvelope
-        if supportedExtensions.contains("formPost") {
-            envelope = try await requestPostEnvelope(endpoint: "createPlaylist", bodyParams: params)
-        } else {
-            envelope = try await requestEnvelope(endpoint: "createPlaylist", params: params)
-        }
+        let envelope = try await requestFormOrGetEnvelope(endpoint: "createPlaylist", params: params)
         guard let playlist = envelope.playlist else {
             throw SubsonicError.server(code: 0, message: "Playlist was not returned")
         }
@@ -252,65 +239,12 @@ public extension SubsonicClient {
         if let isPublic { params.append(URLQueryItem(name: "public", value: isPublic ? "true" : "false")) }
         addSongIds.forEach { params.append(URLQueryItem(name: "songIdToAdd", value: $0)) }
         removeIndexes.forEach { params.append(URLQueryItem(name: "songIndexToRemove", value: String($0))) }
-        if supportedExtensions.contains("formPost") {
-            _ = try await requestPostEnvelope(endpoint: "updatePlaylist", bodyParams: params)
-        } else {
-            _ = try await requestEnvelope(endpoint: "updatePlaylist", params: params)
-        }
+        try await requestFormOrGetEnvelope(endpoint: "updatePlaylist", params: params)
     }
 
     func deletePlaylist(id: String) async throws {
         let params = [URLQueryItem(name: "id", value: id)]
         _ = try await requestEnvelope(endpoint: "deletePlaylist", params: params)
-    }
-
-    func uploadPlaylistCover(playlistId: String, imageData: Data) async throws {
-        let token = try await nativeLoginToken()
-        let path = "api/playlist/\(playlistId)/image"
-        let url = config.baseURL.appendingPathComponent(path)
-
-        let boundary = "SubsonicMultipartBoundary\(UUID().uuidString)"
-        var body = Data()
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"image\"; filename=\"cover.png\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: image/png\r\n\r\n".data(using: .utf8)!)
-        body.append(imageData)
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.httpBody = body
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "X-ND-Authorization")
-
-        let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse {
-            guard (200..<300).contains(http.statusCode) else {
-                throw SubsonicError.http(status: http.statusCode)
-            }
-        }
-        _ = data
-    }
-
-    private func nativeLoginToken() async throws -> String {
-        let url = config.baseURL.appendingPathComponent("auth/login")
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let payload = ["username": config.username, "password": config.password]
-        request.httpBody = try JSONEncoder().encode(payload)
-
-        let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse {
-            guard (200..<300).contains(http.statusCode) else {
-                throw SubsonicError.http(status: http.statusCode)
-            }
-        }
-        struct LoginResponse: Decodable { let token: String }
-        guard let login = try? JSONDecoder().decode(LoginResponse.self, from: data) else {
-            throw SubsonicError.server(code: 0, message: "Native API login failed")
-        }
-        return login.token
     }
 
     func getLyricsBySongId(id: String, enhanced: Bool? = nil) async throws -> [LyricsEntry] {
@@ -336,11 +270,7 @@ public extension SubsonicClient {
         var params: [URLQueryItem] = songIds.map { URLQueryItem(name: "id", value: $0) }
         if let currentId { params.append(URLQueryItem(name: "current", value: currentId)) }
         if let position { params.append(URLQueryItem(name: "position", value: String(Int(position)))) }
-        if supportedExtensions.contains("formPost") {
-            _ = try await requestPostEnvelope(endpoint: "savePlayQueue", bodyParams: params)
-        } else {
-            _ = try await requestEnvelope(endpoint: "savePlayQueue", params: params)
-        }
+        try await requestFormOrGetEnvelope(endpoint: "savePlayQueue", params: params)
     }
 
     func getPlayQueue() async throws -> PlayQueuePayload? {

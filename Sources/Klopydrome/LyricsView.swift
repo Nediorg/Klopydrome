@@ -31,7 +31,6 @@ struct LyricsView: View {
     @State private var clockSyncGeneration = 0
     private let lyricSpacing: CGFloat = 4
     private let lyricHorizontalPadding: CGFloat = 40
-    let syncStep: Double = 0.25
 
     private let followLockout: TimeInterval = 1.2
     static let followDuration: TimeInterval = 0.4
@@ -281,11 +280,6 @@ extension LyricsView {
         ) { seekToLine(index) }
         .equatable()
         .id(index)
-    }
-
-    private func lineText(at index: Int?) -> String? {
-        guard let index, app.lyrics.syncedLines.indices.contains(index) else { return nil }
-        return app.lyrics.syncedLines[index].value
     }
 
     private func follow(to index: Int) {

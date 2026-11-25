@@ -74,11 +74,18 @@ final class InfoSheetDesignTests: XCTestCase {
         XCTAssertEqual(sheet.totalSongCount, 26)
         XCTAssertEqual(sheet.totalPlays, 125)
 
-        let cleanedBio = ArtistInfoSheet.cleanBiographyText(
+        let cleanedBio = LastFMText.clean(
             artistInfo.biography ?? "",
             lastFmUrl: artistInfo.lastFmUrl
         )
         XCTAssertEqual(cleanedBio, "Artist biography text.[Read more on Last.fm](https://example.com/music/artist-one)")
+    }
+
+    func testLastFMTextCleanDoesNotDoubleWrapAnchorLinks() {
+        let html = "Album notes. <a href=\"https://www.last.fm/music/Artist/Album\">Read more on Last.fm</a>."
+        let cleaned = LastFMText.clean(html, lastFmUrl: "https://www.last.fm/music/Artist/Album")
+        XCTAssertEqual(cleaned, "Album notes. [Read more on Last.fm](https://www.last.fm/music/Artist/Album).")
+        XCTAssertFalse(cleaned.contains("[[Read more on Last.fm]"))
     }
 
     @MainActor

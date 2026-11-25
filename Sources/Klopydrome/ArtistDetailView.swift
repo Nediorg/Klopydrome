@@ -19,7 +19,6 @@ struct ArtistDetailView: View {
     @State private var albumSort: ArtistAlbumSort = .release
     @State var appearsOn: [SubsonicAlbum] = []
     @State private var hasSearchedAppearsOn = false
-    @State private var albumsExpanded = false
     @State private var albumsDescending = true
 
     @State private var cachedAlbums: [SubsonicAlbum] = []
@@ -331,50 +330,19 @@ enum ArtistRole {
 
 private extension ArtistDetailView {
     var albumsShelf: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                Button {
-                    albumsExpanded.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("Albums".localized)
-                            .font(.title2.bold())
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(albumsExpanded ? 90 : 0))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel((albumsExpanded ? "Collapse Albums" : "Show albums in grid").localized)
-                Spacer()
-                AlbumSortMenu(sort: $albumSort, descending: $albumsDescending)
-            }
-            if albumsExpanded {
-                albumsGrid
-                    .transition(.opacity)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 12) {
-                        ForEach(albums) { album in
-                            Button {
-                                app.openAlbumInLibrary(album)
-                            } label: {
-                                AlbumCard(album: album, width: 150, showsYear: true, reservesTitleLines: true)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 4)
-                }
-                .scrollClipDisabled()
-                .fixedSize(horizontal: false, vertical: true)
-                .transition(.opacity)
-            }
+        ExpandableAlbumShelf(
+            albums: albums,
+            cardWidth: 150,
+            gridSpacing: 12,
+            carouselSpacing: 12,
+            showsYear: true,
+            reservesTitleLines: true,
+            contentVerticalPadding: 8,
+            contentHorizontalPadding: 4,
+            resetID: artist.id
+        ) {
+            AlbumSortMenu(sort: $albumSort, descending: $albumsDescending)
         }
-        .animation(Motion.spring(Motion.expand), value: albumsExpanded)
     }
 
     private var albumsShelfSkeleton: some View {
@@ -383,20 +351,5 @@ private extension ArtistDetailView {
                 .font(.title2.bold())
             SkeletonCardShelf(count: 4, cardSize: 150, isCircle: false, spacing: 12)
         }
-    }
-
-    var albumsGrid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
-            ForEach(albums) { album in
-                Button {
-                    app.openAlbumInLibrary(album)
-                } label: {
-                    AlbumCard(album: album, width: 150, showsYear: true, reservesTitleLines: true)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 4)
     }
 }

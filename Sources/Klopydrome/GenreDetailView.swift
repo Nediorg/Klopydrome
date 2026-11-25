@@ -13,13 +13,7 @@ struct GenreDetailView: View {
     @State private var sortOrder: [KeyPathComparator<SubsonicSong>] = [
         KeyPathComparator(\.title, order: .forward)
     ]
-    @State private var columnCustomization: TableColumnCustomization<SubsonicSong> = {
-        var customization = TableColumnCustomization<SubsonicSong>()
-        for column in SongColumn.allCases {
-            customization[visibility: column.id] = SongColumn.defaults.contains(column) ? .visible : .hidden
-        }
-        return customization
-    }()
+    @State private var columnCustomization = SongColumn.defaultCustomization()
 
     private var sortedSongs: [SubsonicSong] {
         songs.sorted(using: sortOrder)
@@ -50,14 +44,8 @@ struct GenreDetailView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = loadError, songs.isEmpty {
-                ContentUnavailableView {
-                    Label("Failed to load tracks".localized, systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Retry".localized) {
-                        Task { await loadGenreSongs() }
-                    }
+                DetailUnavailableView(message: error, padded: false) {
+                    Task { await loadGenreSongs() }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if songs.isEmpty {

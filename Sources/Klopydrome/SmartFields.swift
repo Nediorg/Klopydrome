@@ -220,10 +220,6 @@ enum QueryField: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    static var pickerCases: [QueryField] {
-        allCases.filter { $0 != .custom && $0 != .random }
-    }
-
     var dsl: String {
         if self == .custom { return "custom" }
         return rawValue

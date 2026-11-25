@@ -21,10 +21,6 @@ extension SmartQuery {
         self = try JSONDecoder().decode(SmartQuery.self, from: data)
     }
 
-    init?(ndjson: NDJSON) {
-        try? self.init(decodingNDJSON: ndjson)
-    }
-
     func toNDJSON() throws -> NDJSON {
         let data = try JSONEncoder().encode(self)
         return try JSONDecoder().decode(NDJSON.self, from: data)
@@ -99,9 +95,5 @@ extension AppState {
 
     func showServerPlaylist(_ summary: PlaylistSummary) {
         selectPlaylist(summary)
-    }
-
-    func showPlaylistsGrid() {
-        selectSection(.playlists)
     }
 }

@@ -7,15 +7,6 @@ final class AutomixTests: XCTestCase {
 
     // MARK: - Loudness & ReplayGain
 
-    func testDecibelConversionUsesAmplitudeScale() {
-        XCTAssertEqual(AutomixLoudness.linearGain(forDecibels: 0), 1, accuracy: 0.000_001)
-        XCTAssertEqual(
-            AutomixLoudness.linearGain(forDecibels: -3),
-            0.707_946,
-            accuracy: 0.000_001
-        )
-    }
-
     func testMPVOptionsUseTrackGainAndDefaultPreamp() {
         let options = Dictionary(uniqueKeysWithValues: AutomixLoudness.mpvOptions(
             replayGainMode: .track,

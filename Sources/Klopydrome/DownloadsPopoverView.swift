@@ -72,14 +72,8 @@ struct DownloadsPopoverView: View {
     @ViewBuilder
     private var activeItemsContent: some View {
         VStack(spacing: 2) {
-            if !app.activeDownloadTasks.isEmpty {
-                ForEach(app.activeDownloadTasks) { task in
-                    DownloadTaskRow(task: task)
-                }
-            } else {
-                ForEach(app.downloadingSongs) { song in
-                    DownloadRow(song: song, progress: app.downloadProgress[song.id] ?? 0.0)
-                }
+            ForEach(app.activeDownloadTasks) { task in
+                DownloadTaskRow(task: task)
             }
         }
     }
@@ -408,80 +402,5 @@ private struct TaskTrackRow: View {
                 .foregroundStyle(.tertiary)
                 .frame(width: 16, height: 16)
         }
-    }
-}
-
-private struct DownloadRow: View {
-    let song: SubsonicSong
-    let progress: Double?
-
-    @Environment(AppState.self) private var app
-
-    private var isCurrent: Bool { app.player.currentSong?.id == song.id }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ZStack {
-                CoverArtView(coverArt: song.coverArt, size: 34)
-                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                if isCurrent {
-                    Color.black.opacity(0.35)
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    Image(systemName: "speaker.wave.2.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white)
-                }
-            }
-            .frame(width: 34, height: 34)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(song.displayTitle)
-                    .font(AMFont.miniTitle)
-                    .foregroundStyle(isCurrent ? AMColor.accent : Color.primary)
-                    .lineLimit(1)
-                if let artist = song.artist, !artist.isEmpty {
-                    Text(artist)
-                        .font(AMFont.miniSubtitle)
-                        .foregroundStyle(AMColor.secondaryText)
-                        .lineLimit(1)
-                }
-            }
-            Spacer()
-            HStack(spacing: 4) {
-                ProgressView(value: progress ?? 0.0)
-                    .controlSize(.mini)
-                    .frame(width: 32)
-
-                Button {
-                    app.cancelSongDownload(song)
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Cancel Download".localized)
-                .accessibilityLabel("Cancel Download".localized)
-            }
-        }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 3)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            handlePlay()
-        }
-        .contextMenu {
-            SongActionItems(
-                app: app,
-                song: song,
-                selection: [song],
-                onPlay: { handlePlay() }
-            )
-        }
-    }
-
-    private func handlePlay() {
-        app.play(song)
     }
 }

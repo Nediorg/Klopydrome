@@ -20,10 +20,6 @@ extension Artist {
     static func nowPlayingSummary(from song: SubsonicSong, artistID: String) -> Self {
         Self(id: artistID, name: song.artist ?? song.albumArtist ?? "Unknown Artist")
     }
-
-    static func albumArtistSummary(from song: SubsonicSong, artistID: String) -> Self {
-        Self(id: artistID, name: song.albumArtist ?? song.artist ?? "Unknown Artist")
-    }
 }
 
 extension AppState {
@@ -48,31 +44,6 @@ extension AppState {
 
     func openArtistInLibrary(_ artist: Artist) {
         pushDestination(.artist(artist))
-    }
-
-    func openAlbumArtistInLibrary(_ song: SubsonicSong) {
-        if let albumArtistId = song.albumArtistId {
-            pushDestination(.artist(Artist(id: albumArtistId, name: song.effectiveAlbumArtist)))
-        } else if let artistId = song.artistId, song.albumArtist == nil || song.albumArtist == song.artist {
-            pushDestination(.artist(Artist(id: artistId, name: song.effectiveAlbumArtist)))
-        } else {
-            MiniPlayerPanelController.shared.closeForLibraryNavigation()
-            nav.selectedPlaylist = nil
-            nav.searchQuery = song.effectiveAlbumArtist
-            nav.selected = .search
-            nav.history.removeAll()
-            nav.forwardHistory.removeAll()
-            nav.navVersion += 1
-        }
-    }
-
-    func openPlaylistsLibrary() {
-        MiniPlayerPanelController.shared.closeForLibraryNavigation()
-        nav.selectedPlaylist = nil
-        nav.history.removeAll()
-        nav.forwardHistory.removeAll()
-        nav.selected = .playlists
-        nav.navVersion += 1
     }
 
     func openPlaylist(_ playlist: PlaylistSummary) {
@@ -150,5 +121,23 @@ extension AppState {
             }
         }
         return result
+    }
+
+    func toggleLibrarySection(_ section: NavigationState.Section) {
+        nav.toggleLibrarySection(section)
+        if !nav.visibleLibrarySections.contains(nav.selected) &&
+            NavigationState.customizableLibrarySections.contains(nav.selected) {
+            if let first = NavigationState.customizableLibrarySections.first(where: {
+                nav.visibleLibrarySections.contains($0)
+            }) {
+                nav.selected = first
+            } else {
+                nav.selected = .home
+            }
+        }
+    }
+
+    func openGenre(_ genreName: String) {
+        pushDestination(.genre(genreName))
     }
 }

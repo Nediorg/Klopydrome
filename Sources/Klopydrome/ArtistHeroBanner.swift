@@ -59,14 +59,6 @@ struct ArtistHeroBanner: View {
         }))
     }
 
-    private var genresSummary: String? {
-        let set = Set(albums.compactMap(\.genre) + allSongs.compactMap(\.genre))
-            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        let sorted = Array(set).sorted()
-        if sorted.isEmpty { return nil }
-        return sorted.prefix(3).joined(separator: ", ")
-    }
-
     private var detailsText: String? {
         var parts: [String] = []
         if let roleLabel, !roleLabel.isEmpty {

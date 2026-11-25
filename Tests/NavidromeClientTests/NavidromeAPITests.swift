@@ -81,6 +81,49 @@ final class NavidromeAPITests: XCTestCase {
         XCTAssertEqual(capturedInsertBefore, "3")
     }
 
+    func testUploadPlaylistCoverPreservesMultipartContentTypeAcross401Retry() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockAPIURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let api = NavidromeAPI(
+            baseURL: URL(string: "http://mock.navidrome.test")!,
+            username: "admin",
+            password: "password",
+            session: session
+        )
+
+        var loginCount = 0
+        var uploadContentTypes: [String] = []
+        var uploadPaths: [String] = []
+        let pngPayload = Data([0x89, 0x50, 0x4E, 0x47])
+
+        MockAPIURLProtocol.requestHandler = { [weak self] request in
+            guard let self, let url = request.url else { throw MockAPIURLProtocol.MockError.badURL }
+            if url.path.hasSuffix("/auth/login") {
+                return self.handleLoginRequest(url: url, count: &loginCount)
+            }
+            if request.httpMethod == "POST", url.path == "/api/playlist/pl-cover/image" {
+                uploadPaths.append(url.path)
+                uploadContentTypes.append(request.value(forHTTPHeaderField: "Content-Type") ?? "")
+                let body = Self.readBody(from: request) ?? Data()
+                XCTAssertTrue(body.range(of: pngPayload) != nil)
+                let status = uploadContentTypes.count == 1 ? 401 : 200
+                let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+                return (response, Data())
+            }
+            throw MockAPIURLProtocol.MockError.unhandled(url.path)
+        }
+
+        try await api.uploadPlaylistCover(playlistId: "pl-cover", imageData: pngPayload)
+
+        XCTAssertEqual(loginCount, 2)
+        XCTAssertEqual(uploadPaths, ["/api/playlist/pl-cover/image", "/api/playlist/pl-cover/image"])
+        XCTAssertEqual(uploadContentTypes.count, 2)
+        XCTAssertTrue(uploadContentTypes[0].hasPrefix("multipart/form-data; boundary="))
+        XCTAssertEqual(uploadContentTypes[0], uploadContentTypes[1])
+    }
+
     private static func readBody(from request: URLRequest) -> Data? {
         if let body = request.httpBody { return body }
         guard let stream = request.httpBodyStream else { return nil }

@@ -170,7 +170,7 @@ struct PlaybackSettingsView: View {
         .padding()
         .onChange(of: app.serverConfig) { _, config in
             app.applyPlaybackSettings(from: config)
-            app.saveSettings()
+            app.persist()
         }
     }
 }

@@ -99,7 +99,7 @@ public enum TransportErrorClassifier {
             return classifyHTTPStatus(statusCode)
         case .invalidResponse:
             return .serverUnreachable
-        case .invalidURL, .invalidRequest:
+        case .invalidRequest:
             return .clientError
         }
     }

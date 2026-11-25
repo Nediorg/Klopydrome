@@ -296,23 +296,14 @@ struct AlbumCard: View {
         ) {
             CoverArtView(coverArt: album.coverArt, size: width, cornerRadius: 6, shadow: true)
         } trailingBadge: {
-            if hovering || isStarred {
-                Button {
-                    app.toggleStar(album)
-                } label: {
-                    Image(systemName: isStarred ? "star.fill" : "star")
-                        .font(.system(size: 13))
-                        .foregroundStyle(isStarred ? AMColor.accent : .white)
-                        .padding(5)
-                        .background(Circle().fill(.black.opacity(0.35)))
-                }
-                .buttonStyle(.plain)
-                .padding(6)
-                .help(isStarred ? "Remove from Favorites".localized : "Add to Favorites".localized)
-                .accessibilityLabel(
-                    isStarred ? "Remove album from Favorites".localized : "Add Album to Favorites".localized
-                )
-                .transition(.opacity)
+            MediaCardFavoriteBadge(
+                isStarred: isStarred,
+                visible: hovering || isStarred,
+                accessibilityLabel: isStarred
+                    ? "Remove album from Favorites".localized
+                    : "Add Album to Favorites".localized
+            ) {
+                app.toggleStar(album)
             }
         }
         .onHover { hovering = $0 }

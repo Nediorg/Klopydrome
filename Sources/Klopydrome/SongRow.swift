@@ -23,7 +23,6 @@ struct SongRow: View {
     private var isCurrent: Bool { isCurrentOverride ?? (app.player.currentSong?.id == song.id) }
     private var fgPrimary: Color { isCurrent ? AMColor.accent : .primary }
     private var fgSecondary: Color { AMColor.secondaryText }
-    private var isCachedLocally: Bool { app.isCached(song) }
     private var isCurrentPlaying: Bool { isCurrent && app.player.isPlaying }
     private var isPlayableLocally: Bool { app.isPlayable(song) }
     private var isNarrow: Bool { !showAlbum && !showsArtist }
@@ -289,24 +288,8 @@ struct SongRowSelection {
         allSongs.filter { ids.contains($0.id) }
     }
 
-    mutating func selectAll(_ allSongs: [SubsonicSong]) {
-        ids = Set(allSongs.map(\.id))
-    }
-
     mutating func clear() {
         ids.removeAll()
         anchor = nil
-    }
-
-    @discardableResult
-    mutating func moveSelection(by delta: Int, in allSongs: [SubsonicSong]) -> SubsonicSong? {
-        guard !allSongs.isEmpty else { return nil }
-        let currentID = anchor ?? ids.first
-        let currentIndex = currentID.flatMap { targetID in allSongs.firstIndex(where: { $0.id == targetID }) } ?? (delta > 0 ? -1 : allSongs.count)
-        let nextIndex = min(max(0, currentIndex + delta), allSongs.count - 1)
-        let targetSong = allSongs[nextIndex]
-        ids = [targetSong.id]
-        anchor = targetSong.id
-        return targetSong
     }
 }

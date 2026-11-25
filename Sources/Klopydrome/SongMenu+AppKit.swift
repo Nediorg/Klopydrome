@@ -53,59 +53,46 @@ final class SongMenuActionItem: NSMenuItem, NSMenuItemValidation {
 
 @MainActor
 enum SongActionMenuBuilder {
-    static func addPlaybackItems(
-        to menu: NSMenu,
-        targets: [SubsonicSong],
-        app: AppState,
-        isPlayableOffline: Bool,
-        onPlay: (() -> Void)?
-    ) {
+    static func addPlaybackItems(to menu: NSMenu, ctx: SongActionContext, onPlay: (() -> Void)?) {
         if let onPlay {
             menu.addItem(SongMenuActionItem(
                 title: "Play".localized,
                 systemImage: "play.fill",
-                isEnabled: isPlayableOffline,
+                isEnabled: ctx.isPlayableOffline,
                 action: onPlay
             ))
         }
         menu.addItem(SongMenuActionItem(
             title: "Play Next".localized,
             systemImage: "text.line.first.and.arrowtriangle.forward",
-            isEnabled: isPlayableOffline
+            isEnabled: ctx.isPlayableOffline
         ) {
-            app.playNext(targets)
+            ctx.app.playNext(ctx.targets)
         })
         menu.addItem(SongMenuActionItem(
             title: "Play Later".localized,
             systemImage: "text.line.last.and.arrowtriangle.forward",
-            isEnabled: isPlayableOffline
+            isEnabled: ctx.isPlayableOffline
         ) {
-            app.playLater(targets)
+            ctx.app.playLater(ctx.targets)
         })
     }
 
-    static func addPlaylistSubmenu(
-        to menu: NSMenu,
-        targets: [SubsonicSong],
-        app: AppState
-    ) {
+    static func addPlaylistSubmenu(to menu: NSMenu, ctx: SongActionContext) {
         let playlistMenu = NSMenu(title: "Add to Playlist".localized)
         playlistMenu.autoenablesItems = false
         playlistMenu.addItem(SongMenuActionItem(
             title: "New Playlist".localized,
             systemImage: "plus.circle"
         ) {
-            guard app.confirmOfflineAction() else { return }
-            app.presentInMainWindow {
-                app.openCreatePlaylist(songs: targets)
+            guard ctx.app.confirmOfflineAction() else { return }
+            ctx.app.presentInMainWindow {
+                ctx.app.openCreatePlaylist(songs: ctx.targets)
             }
         })
 
-        let playlists = app.library.playlists.filter { !($0.isReadonly ?? false) && !$0.isSmart }
-        let recentIDs = app.recentPlaylistIDs
-        let recents = playlists.filter { recentIDs.contains($0.id) }.sorted { firstPlaylist, secondPlaylist in
-            (recentIDs.firstIndex(of: firstPlaylist.id) ?? .max) < (recentIDs.firstIndex(of: secondPlaylist.id) ?? .max)
-        }
+        let playlists = ctx.editablePlaylists
+        let recents = ctx.recentEditablePlaylists
         if !recents.isEmpty {
             playlistMenu.addItem(.separator())
             let header = NSMenuItem(title: "Recent".localized, action: nil, keyEquivalent: "")
@@ -113,8 +100,8 @@ enum SongActionMenuBuilder {
             playlistMenu.addItem(header)
             for playlist in recents {
                 playlistMenu.addItem(SongMenuActionItem(title: playlist.displayName) {
-                    guard app.confirmOfflineAction() else { return }
-                    Task { await app.addSongsCheckingDuplicates(targets, to: playlist) }
+                    guard ctx.app.confirmOfflineAction() else { return }
+                    Task { await ctx.app.addSongsCheckingDuplicates(ctx.targets, to: playlist) }
                 })
             }
         }
@@ -128,8 +115,8 @@ enum SongActionMenuBuilder {
             }
             for playlist in playlists {
                 playlistMenu.addItem(SongMenuActionItem(title: playlist.displayName) {
-                    guard app.confirmOfflineAction() else { return }
-                    Task { await app.addSongsCheckingDuplicates(targets, to: playlist) }
+                    guard ctx.app.confirmOfflineAction() else { return }
+                    Task { await ctx.app.addSongsCheckingDuplicates(ctx.targets, to: playlist) }
                 })
             }
         }
@@ -140,78 +127,46 @@ enum SongActionMenuBuilder {
         menu.addItem(parentItem)
     }
 
-    static func addFavoriteAndDownloadItems(
-        to menu: NSMenu,
-        song: SubsonicSong,
-        targets: [SubsonicSong],
-        app: AppState
-    ) {
-        let isStarred = app.isStarred(song)
-        let primaryCached = targets.count > 1
-            ? targets.allSatisfy { app.isCached($0) }
-            : app.isCached(song)
-        let primaryDownloading = targets.count > 1
-            ? targets.allSatisfy { app.downloadingSongIDs.contains($0.id) }
-            : app.downloadingSongIDs.contains(song.id)
-
+    static func addFavoriteAndDownloadItems(to menu: NSMenu, ctx: SongActionContext) {
         menu.addItem(SongMenuActionItem(
-            title: (isStarred ? "Unstar" : "Star").localized,
-            systemImage: isStarred ? "star.slash" : "star"
+            title: (ctx.isStarred ? "Unstar" : "Star").localized,
+            systemImage: ctx.isStarred ? "star.slash" : "star"
         ) {
-            guard app.confirmOfflineAction() else { return }
-            targets.forEach { app.toggleStar($0, skipOfflineConfirm: true) }
+            ctx.toggleStar()
         })
 
-        if primaryDownloading {
+        if ctx.primaryDownloading {
             menu.addItem(SongMenuActionItem(
                 title: "Cancel Download".localized,
                 systemImage: "xmark.circle"
             ) {
-                targets.forEach { app.cancelSongDownload($0) }
+                ctx.cancelDownload()
             })
         } else {
-            let title = (primaryCached ? "Delete Download" : "Download").localized
-            let systemImage = primaryCached ? "trash" : "arrow.down.circle"
             menu.addItem(SongMenuActionItem(
-                title: title,
-                systemImage: systemImage,
-                isEnabled: !app.isOfflineSession || primaryCached
+                title: (ctx.primaryCached ? "Delete Download" : "Download").localized,
+                systemImage: ctx.primaryCached ? "trash" : "arrow.down.circle",
+                isEnabled: !ctx.app.isOfflineSession || ctx.primaryCached
             ) {
-                if primaryCached {
-                    targets.forEach { targetSong in Task { await app.removeFromCache(targetSong) } }
-                } else {
-                    app.cacheSongs(targets)
-                }
+                ctx.toggleDownload()
             })
         }
         menu.addItem(SongMenuActionItem(
             title: "Save File As…".localized,
             systemImage: "square.and.arrow.down",
-            isEnabled: !app.isOfflineSession || primaryCached
+            isEnabled: !ctx.app.isOfflineSession || ctx.primaryCached
         ) {
-            app.downloadTrack(song)
+            ctx.app.downloadTrack(ctx.song)
         })
     }
 
-    static func addRatingSubmenu(
-        to menu: NSMenu,
-        song: SubsonicSong,
-        targets: [SubsonicSong],
-        app: AppState
-    ) {
+    static func addRatingSubmenu(to menu: NSMenu, ctx: SongActionContext) {
         let rateMenu = NSMenu(title: "Rate".localized)
         rateMenu.autoenablesItems = false
-        let currentRating = app.effectiveRating(for: song)
+        let currentRating = ctx.app.effectiveRating(for: ctx.song)
         for star in 1...5 {
             let item = SongMenuActionItem(title: "\(star) \(Pluralized.star(star))") {
-                guard app.confirmOfflineAction() else { return }
-                targets.forEach {
-                    app.setRating(
-                        star == app.effectiveRating(for: $0) ? 0 : star,
-                        for: $0,
-                        skipOfflineConfirm: true
-                    )
-                }
+                ctx.rate(star)
             }
             if star == currentRating {
                 item.state = .on
@@ -224,28 +179,7 @@ enum SongActionMenuBuilder {
         menu.addItem(parentItem)
     }
 
-    static func addNavigationItems(
-        to menu: NSMenu,
-        song: SubsonicSong,
-        app: AppState
-    ) {
-        menu.addItem(SongMenuActionItem(
-            title: "Create Station".localized,
-            systemImage: "dot.radiowaves.left.and.right",
-            isEnabled: !app.isOfflineSession
-        ) {
-            app.playStation(from: song)
-        })
-
-        if let albumId = song.albumId {
-            menu.addItem(SongMenuActionItem(
-                title: "Show album in Library".localized,
-                systemImage: "square.stack"
-            ) {
-                app.openAlbumInLibrary(.nowPlayingSummary(from: song, albumID: albumId))
-            })
-        }
-
+    static func addArtistNavigationItem(to menu: NSMenu, for song: SubsonicSong, app: AppState) {
         let collaborators = SongCollaborators.parse(from: song, library: app.library)
         if collaborators.count > 1 {
             let parentItem = NSMenuItem(title: "Go to Artist".localized, action: nil, keyEquivalent: "")
@@ -267,61 +201,72 @@ enum SongActionMenuBuilder {
                 app.openArtistInLibrary(singleArtist)
             })
         }
-
-        addPlaylistNavigationItem(to: menu, app: app)
     }
 
-    private static func addPlaylistNavigationItem(to menu: NSMenu, app: AppState) {
-        if let playerPlaylist = app.player.currentPlaylist {
+    static func addNavigationItems(to menu: NSMenu, ctx: SongActionContext) {
+        menu.addItem(SongMenuActionItem(
+            title: "Create Station".localized,
+            systemImage: "dot.radiowaves.left.and.right",
+            isEnabled: !ctx.app.isOfflineSession
+        ) {
+            ctx.app.playStation(from: ctx.song)
+        })
+
+        if let albumId = ctx.song.albumId {
+            menu.addItem(SongMenuActionItem(
+                title: "Show album in Library".localized,
+                systemImage: "square.stack"
+            ) {
+                ctx.app.openAlbumInLibrary(.nowPlayingSummary(from: ctx.song, albumID: albumId))
+            })
+        }
+
+        addArtistNavigationItem(to: menu, for: ctx.song, app: ctx.app)
+        addPlaylistNavigationItem(to: menu, ctx: ctx)
+    }
+
+    private static func addPlaylistNavigationItem(to menu: NSMenu, ctx: SongActionContext) {
+        guard ctx.playlist == nil else { return }
+        if let targetPlaylist = ctx.effectivePlaylist {
             menu.addItem(SongMenuActionItem(
                 title: "Go to Playlist".localized,
                 systemImage: "music.note.list"
             ) {
-                app.openPlaylist(playerPlaylist)
+                ctx.app.openPlaylist(targetPlaylist)
             })
-        } else if case .smartPlaylist(let smart) = app.player.playbackContext {
+        } else if case .smartPlaylist(let smart) = ctx.app.player.playbackContext {
             menu.addItem(SongMenuActionItem(
                 title: "Go to Playlist".localized,
                 systemImage: "gearshape"
             ) {
-                app.openSmartPlaylist(smart)
+                ctx.app.openSmartPlaylist(smart)
             })
         }
     }
 
-    static func addMetadataItems(
-        to menu: NSMenu,
-        song: SubsonicSong,
-        app: AppState
-    ) {
+    static func addMetadataItems(to menu: NSMenu, ctx: SongActionContext) {
         menu.addItem(SongMenuActionItem(
             title: "Get Info…".localized,
             systemImage: "info.circle"
         ) {
-            app.inspectSong(song)
+            ctx.app.inspectSong(ctx.song)
         })
 
         menu.addItem(SongMenuActionItem(
             title: "Copy".localized,
             systemImage: "doc.on.doc"
         ) {
-            let parts = [song.displayTitle, song.artist, song.album].compactMap { $0 }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(parts.joined(separator: " — "), forType: .string)
+            ctx.copySummary()
         })
 
         menu.addItem(SongMenuActionItem(
             title: "Share…".localized,
             systemImage: "square.and.arrow.up"
         ) {
-            app.presentShare(ShareTarget(entityID: song.id, title: song.displayTitle, kind: .song))
+            ctx.app.presentShare(ShareTarget(entityID: ctx.song.id, title: ctx.song.displayTitle, kind: .song))
         })
     }
-}
 
-// MARK: - Secondary & Playlist Actions
-
-extension SongActionMenuBuilder {
     static func addExtraActions(to menu: NSMenu, extraActions: [SongMenuExtraAction]) {
         guard !extraActions.isEmpty else { return }
         for extra in extraActions {
@@ -333,49 +278,15 @@ extension SongActionMenuBuilder {
         }
         menu.addItem(.separator())
     }
-    static func addPlaylistRemovalItem(
-        to menu: NSMenu,
-        song: SubsonicSong,
-        playlist: PlaylistSummary?,
-        playlistIndex: Int?,
-        app: AppState
-    ) {
-        let targetPlaylist: PlaylistSummary? = {
-            if let playlist { return playlist }
-            if song.id == app.player.currentSong?.id {
-                return app.player.currentPlaylist
-            }
-            return nil
-        }()
-        guard let targetPlaylist,
-              !(targetPlaylist.isReadonly ?? false),
-              !targetPlaylist.isSmart else { return }
 
+    static func addPlaylistRemovalItem(to menu: NSMenu, ctx: SongActionContext) {
+        guard let targetPlaylist = ctx.removablePlaylist else { return }
         menu.addItem(SongMenuActionItem(
             title: "Remove from Playlist".localized,
             systemImage: "trash"
         ) {
-            guard app.confirmOfflineAction() else { return }
-            Task {
-                await app.removeSong(song, from: targetPlaylist, at: playlistIndex)
-            }
+            ctx.removeFromPlaylist(targetPlaylist)
         })
-    }
-    static func addPlaylistActions(
-        to menu: NSMenu,
-        song: SubsonicSong,
-        targets: [SubsonicSong],
-        playlistContext: (playlist: PlaylistSummary?, index: Int?),
-        app: AppState
-    ) {
-        addPlaylistSubmenu(to: menu, targets: targets, app: app)
-        addPlaylistRemovalItem(
-            to: menu,
-            song: song,
-            playlist: playlistContext.playlist,
-            playlistIndex: playlistContext.index,
-            app: app
-        )
     }
 }
 
@@ -391,99 +302,24 @@ func buildSongActionMenu(
 ) -> NSMenu {
     let menu = NSMenu()
     menu.autoenablesItems = false
-
-    let targets = selection.isEmpty ? [song] : selection
-    let isPlayableOffline = targets.allSatisfy { app.isPlayable($0) }
-
-    SongActionMenuBuilder.addExtraActions(to: menu, extraActions: extraActions)
-
-    SongActionMenuBuilder.addPlaybackItems(
-        to: menu,
-        targets: targets,
+    let ctx = SongActionContext(
         app: app,
-        isPlayableOffline: isPlayableOffline,
-        onPlay: onPlay
-    )
-
-    menu.addItem(.separator())
-
-    SongActionMenuBuilder.addPlaylistActions(
-        to: menu,
         song: song,
-        targets: targets,
-        playlistContext: (playlist, playlistIndex),
-        app: app
-    )
-
-    SongActionMenuBuilder.addFavoriteAndDownloadItems(
-        to: menu,
-        song: song,
-        targets: targets,
-        app: app
-    )
-
-    SongActionMenuBuilder.addRatingSubmenu(
-        to: menu,
-        song: song,
-        targets: targets,
-        app: app
-    )
-
-    menu.addItem(.separator())
-
-    SongActionMenuBuilder.addNavigationItems(
-        to: menu,
-        song: song,
-        app: app
-    )
-
-    menu.addItem(.separator())
-
-    SongActionMenuBuilder.addMetadataItems(
-        to: menu,
-        song: song,
-        app: app
-    )
-
-    return menu
-}
-
-@MainActor
-func showSongActionMenu(
-    for song: SubsonicSong,
-    app: AppState,
-    selection: [SubsonicSong] = [],
-    playlist: PlaylistSummary? = nil,
-    playlistIndex: Int? = nil,
-    onPlay: (() -> Void)? = nil,
-    extraActions: [SongMenuExtraAction] = []
-) {
-    let menu = buildSongActionMenu(
-        for: song,
-        app: app,
         selection: selection,
         playlist: playlist,
-        playlistIndex: playlistIndex,
-        onPlay: onPlay,
-        extraActions: extraActions
+        playlistIndex: playlistIndex
     )
-    guard let window = NSApp.currentEvent?.window ?? NSApp.keyWindow ?? NSApp.mainWindow,
-          let view = window.contentView else {
-        return
-    }
-    let mouseLocation = NSEvent.mouseLocation
-    let locationInWindow = window.convertPoint(fromScreen: mouseLocation)
-    let event = NSEvent.mouseEvent(
-        with: .leftMouseDown,
-        location: locationInWindow,
-        modifierFlags: [],
-        timestamp: ProcessInfo.processInfo.systemUptime,
-        windowNumber: window.windowNumber,
-        context: nil,
-        eventNumber: 0,
-        clickCount: 1,
-        pressure: 1
-    ) ?? NSApp.currentEvent
-    guard let event else { return }
-    NSMenu.popUpContextMenu(menu, with: event, for: view)
+
+    SongActionMenuBuilder.addExtraActions(to: menu, extraActions: extraActions)
+    SongActionMenuBuilder.addPlaybackItems(to: menu, ctx: ctx, onPlay: onPlay)
+    menu.addItem(.separator())
+    SongActionMenuBuilder.addPlaylistSubmenu(to: menu, ctx: ctx)
+    SongActionMenuBuilder.addPlaylistRemovalItem(to: menu, ctx: ctx)
+    SongActionMenuBuilder.addFavoriteAndDownloadItems(to: menu, ctx: ctx)
+    SongActionMenuBuilder.addRatingSubmenu(to: menu, ctx: ctx)
+    menu.addItem(.separator())
+    SongActionMenuBuilder.addNavigationItems(to: menu, ctx: ctx)
+    menu.addItem(.separator())
+    SongActionMenuBuilder.addMetadataItems(to: menu, ctx: ctx)
+    return menu
 }

@@ -31,13 +31,7 @@ struct SongsView: View {
     @State private var reprocessGeneration = 0
     @State private var reprocessDirty = false
     @State private var reprocessing = false
-    @State private var columnCustomization: TableColumnCustomization<SubsonicSong> = {
-        var customization = TableColumnCustomization<SubsonicSong>()
-        for column in SongColumn.allCases {
-            customization[visibility: column.id] = SongColumn.defaults.contains(column) ? .visible : .hidden
-        }
-        return customization
-    }()
+    @State private var columnCustomization = SongColumn.defaultCustomization()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -215,8 +209,6 @@ struct SongsView: View {
             reprocess()
         }
     }
-
-    private func songText(_ text: String?) -> String { text ?? "" }
 
     private func load(isRefresh: Bool = false) async {
         guard let client = app.client else { return }

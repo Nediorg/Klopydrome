@@ -7,9 +7,6 @@ extension AppState {
             guard let self, self.usesMPVEngine else { return nil }
             return self.cachedURL(for: song) ?? self.streamURL(for: song)
         }
-        player.onCachedTrackURLRequest = { [weak self] song in
-            self?.cachedURL(for: song)
-        }
     }
     var usesMPVEngine: Bool { serverConfig.effectivePlaybackEngine == .mpv }
 
@@ -329,12 +326,6 @@ extension AppState {
         playLater(songs)
     }
 
-    func addAlbum(_ album: SubsonicAlbum, to playlistID: String) async {
-        let songs = await albumSongs(album)
-        guard !songs.isEmpty else { return }
-        await addToPlaylist(songs, playlistID: playlistID)
-    }
-
     func playStation(from song: SubsonicSong) {
         guard let client else {
             play([song])
@@ -448,12 +439,7 @@ extension AppState {
     func startCurrent(_ song: SubsonicSong) {
         prepareActiveTrackSession(for: song)
         if startLocalOrBuffered(song) { return }
-        guard let url = streamURL(for: song) else {
-            player.reportFailure("This track is not downloaded for offline listening.".localized)
-            return
-        }
-        play(url: url)
-        scheduleBackgroundCacheIfNeeded(for: song)
+        player.reportFailure("This track is not downloaded for offline listening.".localized)
     }
 
     func handleTrackPromoted(_ song: SubsonicSong) {

@@ -90,15 +90,6 @@ public actor CacheManager {
         totalProtectedOnly = false
     }
 
-    public func removeProtectedKeys(_ keys: Set<String>) {
-        guard !keys.isEmpty else { return }
-        for key in keys {
-            protectedKeys.remove(sanitize(key))
-        }
-        streamsProtectedOnly = false
-        totalProtectedOnly = false
-    }
-
     public nonisolated static func root(forServer host: String) -> URL {
         let safeHost = host
             .replacingOccurrences(of: ":", with: "-")
@@ -379,12 +370,6 @@ extension CacheManager {
     }
 
     private struct CacheFileEntry {
-        let url: URL
-        let date: Date
-        let size: Int
-    }
-
-    private struct GlobalEvictEntry {
         let kind: CacheKind
         let url: URL
         let date: Date
@@ -403,44 +388,18 @@ extension CacheManager {
             ]), values.isRegularFile == true, let date = values.contentModificationDate else {
                 return nil
             }
-            return CacheFileEntry(url: url, date: date, size: values.fileSize ?? 0)
+            return CacheFileEntry(kind: kind, url: url, date: date, size: values.fileSize ?? 0)
         }.sorted { $0.date < $1.date }
     }
 
-    private func evict(_ kind: CacheKind, toTarget target: Int) async {
-        let entries = files(in: kind)
+    private func evictEntries(
+        _ entries: [CacheFileEntry],
+        toTarget target: Int
+    ) -> (remainingTotal: Int, removedByKind: [CacheKind: Int]) {
         var total = entries.reduce(0) { $0 + $1.size }
-        guard total > target else {
-            kindTotals[kind] = max(0, total)
-            return
-        }
-        var evictedAny = false
-        for entry in entries {
-            if total <= target { break }
-            if kind == .streams && protectedKeys.contains(entry.url.lastPathComponent) {
-                continue
-            }
-            if (try? fileManager.removeItem(at: entry.url)) != nil {
-                total -= entry.size
-                evictedAny = true
-            }
-        }
-        kindTotals[kind] = max(0, total)
-        if kind == .streams && total > target && !evictedAny {
-            streamsProtectedOnly = true
-        }
-    }
-
-    private func evict(totalTarget target: Int) async {
-        let all: [GlobalEvictEntry] = CacheKind.allCases.reduce(into: []) { acc, kind in
-            for entry in files(in: kind) {
-                acc.append(GlobalEvictEntry(kind: kind, url: entry.url, date: entry.date, size: entry.size))
-            }
-        }.sorted { $0.date < $1.date }
-        var total = all.reduce(0) { $0 + $1.size }
-        guard total > target else { return }
+        guard total > target else { return (total, [:]) }
         var removedByKind: [CacheKind: Int] = [:]
-        for entry in all {
+        for entry in entries {
             if total <= target { break }
             if entry.kind == .streams && protectedKeys.contains(entry.url.lastPathComponent) {
                 continue
@@ -450,6 +409,20 @@ extension CacheManager {
                 removedByKind[entry.kind, default: 0] += entry.size
             }
         }
+        return (total, removedByKind)
+    }
+
+    private func evict(_ kind: CacheKind, toTarget target: Int) async {
+        let (total, removedByKind) = evictEntries(files(in: kind), toTarget: target)
+        kindTotals[kind] = max(0, total)
+        if kind == .streams && total > target && removedByKind.isEmpty {
+            streamsProtectedOnly = true
+        }
+    }
+
+    private func evict(totalTarget target: Int) async {
+        let all = CacheKind.allCases.flatMap { files(in: $0) }.sorted { $0.date < $1.date }
+        let (total, removedByKind) = evictEntries(all, toTarget: target)
         for (kind, removed) in removedByKind {
             kindTotals[kind] = max(0, (kindTotals[kind] ?? 0) - removed)
         }

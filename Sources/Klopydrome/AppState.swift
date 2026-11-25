@@ -80,11 +80,9 @@ final class AppState {
     @ObservationIgnored let circuitGate = AtomicCircuitGate()
     @ObservationIgnored var reconnectLoopTask: Task<Void, Never>?
 
-    var connectionError: String?
     var isServerScanning = false
     var isFlushingOfflineMutations = false
     @ObservationIgnored var scanStatusPollingTask: Task<Void, Never>?
-    var sharesManagerPresented = false
     var lastForegroundRefresh: Date = .distantPast
     var lastForegroundProbe: Date = .distantPast
 
@@ -138,11 +136,8 @@ final class AppState {
         playlistModalRequest = PlaylistModalRequest(songs: songs, existing: existing, onSaved: onSaved)
     }
 
-    func openSmartPlaylistEditor(
-        playlist: SmartPlaylist? = nil,
-        server: ServerSmartPlaylist? = nil
-    ) {
-        editingSmartPlaylist = SmartPlaylistEditorTarget(playlist: playlist, server: server)
+    func openSmartPlaylistEditor(server: ServerSmartPlaylist? = nil) {
+        editingSmartPlaylist = SmartPlaylistEditorTarget(server: server)
     }
 
     func toggleMiniPlayer() {
@@ -426,9 +421,5 @@ extension AppState {
         if let data = try? JSONEncoder().encode(serverConfig) {
             UserDefaults.standard.set(data, forKey: configKey)
         }
-    }
-
-    func saveSettings() {
-        persist()
     }
 }

@@ -63,7 +63,6 @@ struct AlbumGridView: View {
     }
 
     private var currentType: AlbumListType? { sort.asAlbumListType }
-    private var isLocalSort: Bool { currentType == nil }
     @State private var searchTask: Task<Void, Never>?
     @State private var reprocessTask: Task<Void, Never>?
     @State private var reprocessGeneration = 0
@@ -361,5 +360,130 @@ private extension AlbumGridView {
             return sortedAlbums(list, by: sort, descending: descending)
         }
         return list
+    }
+}
+
+struct ExpandableAlbumShelf<HeaderAccessory: View>: View {
+    @Environment(AppState.self) private var app
+    @State private var isExpanded = false
+
+    let albums: [SubsonicAlbum]
+    var titleFont: Font = .title2.bold()
+    var cardWidth: CGFloat = 165
+    var gridSpacing: CGFloat = 16
+    var carouselSpacing: CGFloat = 16
+    var sectionSpacing: CGFloat = 12
+    var showsYear: Bool = false
+    var reservesTitleLines: Bool = false
+    var contentVerticalPadding: CGFloat = 4
+    var contentHorizontalPadding: CGFloat = 0
+    var resetID: AnyHashable?
+    @ViewBuilder var headerAccessory: () -> HeaderAccessory
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: sectionSpacing) {
+            header
+            if isExpanded {
+                grid
+                    .transition(.opacity)
+            } else {
+                carousel
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.spring(Motion.expand), value: isExpanded)
+        .onChange(of: resetID) { _, _ in
+            isExpanded = false
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            Button {
+                isExpanded.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Albums".localized)
+                        .font(titleFont)
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isExpanded ? "Collapse Albums".localized : "Show albums in grid".localized)
+            Spacer()
+            headerAccessory()
+        }
+    }
+
+    private var grid: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth), spacing: gridSpacing)], spacing: gridSpacing) {
+            ForEach(albums) { album in
+                albumButton(album)
+            }
+        }
+        .padding(.vertical, contentVerticalPadding)
+        .padding(.horizontal, contentHorizontalPadding)
+    }
+
+    private var carousel: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: carouselSpacing) {
+                ForEach(albums) { album in
+                    albumButton(album)
+                }
+            }
+            .padding(.vertical, contentVerticalPadding)
+            .padding(.horizontal, contentHorizontalPadding)
+        }
+        .scrollClipDisabled()
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func albumButton(_ album: SubsonicAlbum) -> some View {
+        Button {
+            app.openAlbumInLibrary(album)
+        } label: {
+            AlbumCard(
+                album: album,
+                width: cardWidth,
+                showsYear: showsYear,
+                reservesTitleLines: reservesTitleLines
+            )
+            .equatable()
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+extension ExpandableAlbumShelf where HeaderAccessory == EmptyView {
+    init(
+        albums: [SubsonicAlbum],
+        titleFont: Font = .title2.bold(),
+        cardWidth: CGFloat = 165,
+        gridSpacing: CGFloat = 16,
+        carouselSpacing: CGFloat = 16,
+        sectionSpacing: CGFloat = 12,
+        showsYear: Bool = false,
+        reservesTitleLines: Bool = false,
+        contentVerticalPadding: CGFloat = 4,
+        contentHorizontalPadding: CGFloat = 0,
+        resetID: AnyHashable? = nil
+    ) {
+        self.albums = albums
+        self.titleFont = titleFont
+        self.cardWidth = cardWidth
+        self.gridSpacing = gridSpacing
+        self.carouselSpacing = carouselSpacing
+        self.sectionSpacing = sectionSpacing
+        self.showsYear = showsYear
+        self.reservesTitleLines = reservesTitleLines
+        self.contentVerticalPadding = contentVerticalPadding
+        self.contentHorizontalPadding = contentHorizontalPadding
+        self.resetID = resetID
+        self.headerAccessory = { EmptyView() }
     }
 }

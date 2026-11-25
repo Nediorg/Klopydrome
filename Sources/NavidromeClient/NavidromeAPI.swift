@@ -2,8 +2,6 @@ import Foundation
 
 private struct NdLoginResponse: Decodable {
     let token: String
-    let username: String?
-    let isAdmin: Bool?
 }
 
 public struct NdPlaylist: Decodable {
@@ -316,6 +314,22 @@ extension NavidromeAPI {
         )
     }
 
+    public func uploadPlaylistCover(playlistId: String, imageData: Data) async throws {
+        let boundary = "SubsonicMultipartBoundary\(UUID().uuidString)"
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"image\"; filename=\"cover.png\"\r\n".utf8))
+        body.append(Data("Content-Type: image/png\r\n\r\n".utf8))
+        body.append(imageData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        _ = try await send(
+            segments: ["api", "playlist", playlistId, "image"],
+            method: "POST",
+            body: body,
+            contentType: "multipart/form-data; boundary=\(boundary)"
+        )
+    }
+
     private func request<T: Decodable>(segments: [String], method: String) async throws -> T {
         let (data, _) = try await send(segments: segments, method: method, body: nil)
         return try JSONDecoder().decode(T.self, from: data)
@@ -325,6 +339,7 @@ extension NavidromeAPI {
         segments: [String],
         method: String,
         body: Data?,
+        contentType: String = "application/json",
         isRetry: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
         if isCircuitOpen?() == true { throw NavidromeAPIError.offline }
@@ -335,7 +350,7 @@ extension NavidromeAPI {
         request.httpMethod = method
         request.setValue("Bearer \(snapshot.token)", forHTTPHeaderField: "X-ND-Authorization")
         if let body {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
         do {
@@ -345,7 +360,13 @@ extension NavidromeAPI {
             }
             if http.statusCode == 401 && !isRetry {
                 invalidateToken(ifMatching: snapshot.generation)
-                return try await send(segments: segments, method: method, body: body, isRetry: true)
+                return try await send(
+                    segments: segments,
+                    method: method,
+                    body: body,
+                    contentType: contentType,
+                    isRetry: true
+                )
             }
             if let rotated = http.value(forHTTPHeaderField: "x-nd-authorization"),
                rotated.hasPrefix("Bearer ") {
@@ -408,7 +429,6 @@ let navidromeShareDateFormatter: ISO8601DateFormatter = {
 }()
 
 public enum NavidromeAPIError: LocalizedError {
-    case invalidURL
     case invalidRequest
     case invalidResponse
     case unauthorized
@@ -417,7 +437,6 @@ public enum NavidromeAPIError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidURL: return NSLocalizedString("Invalid server URL.", comment: "NavidromeAPIError")
         case .invalidRequest: return NSLocalizedString("Couldn't build the request.", comment: "NavidromeAPIError")
         case .invalidResponse: return NSLocalizedString("Unexpected server response.", comment: "NavidromeAPIError")
         case .unauthorized:

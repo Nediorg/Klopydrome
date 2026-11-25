@@ -6,27 +6,10 @@ enum ID3v2TagWriter {
         let tagData = buildID3v23Tag(from: metadata)
         let existingOffset = try existingID3v2Size(at: url)
 
-        let tempURL = url.deletingLastPathComponent()
-            .appendingPathComponent(".\(UUID().uuidString).mp3")
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-
-        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
-        let writer = try FileHandle(forWritingTo: tempURL)
-        defer { try? writer.close() }
-
-        try writer.write(contentsOf: tagData)
-
-        let reader = try FileHandle(forReadingFrom: url)
-        defer { try? reader.close() }
-        try reader.seek(toOffset: UInt64(existingOffset))
-
-        while true {
-            let chunk = try reader.read(upToCount: 256 * 1024) ?? Data()
-            if chunk.isEmpty { break }
-            try writer.write(contentsOf: chunk)
+        try AudioMetadataWriter.rewriteAtomically(at: url, fileExtension: "mp3") { writer in
+            try writer.write(contentsOf: tagData)
+            try AudioMetadataWriter.copyRemainder(from: url, offset: UInt64(existingOffset), to: writer)
         }
-        try writer.synchronize()
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: tempURL)
     }
 
     private static func existingID3v2Size(at url: URL) throws -> Int {
@@ -86,8 +69,7 @@ enum ID3v2TagWriter {
 
     private static func frame(_ id: String, payload: Data) -> Data {
         var out = Data(id.utf8.prefix(4))
-        var sizeBE = UInt32(payload.count).bigEndian
-        out.append(Data(bytes: &sizeBE, count: 4))
+        out.appendBigEndian(UInt32(payload.count))
         out.append(contentsOf: [0x00, 0x00])
         out.append(payload)
         return out

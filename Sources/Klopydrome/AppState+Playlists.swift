@@ -34,21 +34,10 @@ extension AppState {
         recordRecentPlaylist(playlistID)
         if let idx = library.playlists.firstIndex(where: { $0.id == playlistID }) {
             let p = library.playlists[idx]
-            let updated = PlaylistSummary(
-                id: p.id,
-                name: p.name,
-                comment: p.comment,
-                owner: p.owner,
-                coverArt: p.coverArt,
+            library.playlists[idx] = p.updating(
                 songCount: (p.songCount ?? 0) + songs.count,
-                duration: (p.duration ?? 0) + songs.reduce(0) { $0 + ($1.duration ?? 0) },
-                created: p.created,
-                changed: p.changed,
-                isPublic: p.isPublic,
-                isReadonly: p.isReadonly,
-                validUntil: p.validUntil
+                duration: (p.duration ?? 0) + songs.reduce(0) { $0 + ($1.duration ?? 0) }
             )
-            library.playlists[idx] = updated
         }
         var existingSongs = playlistLoadStates[playlistID]?.songs
         if existingSongs == nil, let offlineRepository {
@@ -62,23 +51,11 @@ extension AppState {
             playlistLoadStates[playlistID] = state
         }
         if let offlineRepository {
-            let existing = playlistLoadStates[playlistID]?.detail
-            let summary = library.playlists.first(where: { $0.id == playlistID })
-            let detail = PlaylistDetail(
-                id: playlistID,
-                name: existing?.name ?? summary?.name ?? "",
-                comment: existing?.comment ?? summary?.comment,
-                owner: existing?.owner ?? summary?.owner,
-                coverArt: existing?.coverArt ?? summary?.coverArt,
-                songCount: updatedSongs.count,
-                duration: updatedSongs.reduce(0) { $0 + ($1.duration ?? 0) },
-                created: existing?.created ?? summary?.created,
-                changed: existing?.changed ?? summary?.changed,
-                isPublic: existing?.isPublic ?? summary?.isPublic ?? false,
-                isReadonly: existing?.isReadonly ?? summary?.isReadonly,
-                validUntil: existing?.validUntil ?? summary?.validUntil,
-                entry: updatedSongs
-            )
+            let totalDuration = updatedSongs.reduce(0) { $0 + ($1.duration ?? 0) }
+            let base = playlistLoadStates[playlistID]?.detail
+                ?? library.playlists.first(where: { $0.id == playlistID }).map { PlaylistDetail(summary: $0) }
+                ?? PlaylistDetail(id: playlistID, name: "", isPublic: false)
+            let detail = base.withEntries(updatedSongs, duration: totalDuration)
             try? await offlineRepository.savePlaylistDetail(detail)
         }
     }
@@ -241,21 +218,7 @@ extension AppState {
 
         var updatedDetailToPersist: PlaylistDetail?
         if let oldDetail = state.detail {
-            let updatedDetail = PlaylistDetail(
-                id: oldDetail.id,
-                name: oldDetail.name,
-                comment: oldDetail.comment,
-                owner: oldDetail.owner,
-                coverArt: oldDetail.coverArt,
-                songCount: newCount,
-                duration: newDuration,
-                created: oldDetail.created,
-                changed: oldDetail.changed,
-                isPublic: oldDetail.isPublic,
-                isReadonly: oldDetail.isReadonly,
-                validUntil: oldDetail.validUntil,
-                entry: state.songs
-            )
+            let updatedDetail = oldDetail.withEntries(state.songs, songCount: newCount, duration: newDuration)
             state.detail = updatedDetail
             cachePlaylistDetail(updatedDetail)
             syncPlaylistSummaryWithDetail(updatedDetail)
@@ -299,24 +262,14 @@ extension AppState {
         guard var current = playlistLoadStates[playlistID] else { return }
         current.changed = serverSummary.changed
         if let oldDetail = current.detail {
-            let syncedDetail = PlaylistDetail(
-                id: oldDetail.id,
-                name: oldDetail.name,
-                comment: oldDetail.comment,
-                owner: oldDetail.owner,
-                coverArt: oldDetail.coverArt,
+            let syncedDetail = oldDetail.withEntries(
+                current.songs,
                 songCount: serverSummary.songCount ?? oldDetail.songCount,
                 duration: serverSummary.duration ?? oldDetail.duration,
-                created: oldDetail.created,
-                changed: serverSummary.changed,
-                isPublic: oldDetail.isPublic,
-                isReadonly: oldDetail.isReadonly,
-                validUntil: oldDetail.validUntil,
-                entry: current.songs
+                changed: serverSummary.changed
             )
             current.detail = syncedDetail
-            cachePlaylistDetail(syncedDetail)
-            await persistPlaylistDetailToDisk(syncedDetail)
+            await persistUpdatedPlaylistDetail(syncedDetail, saveOffline: false, syncSummary: false)
         }
         playlistLoadStates[playlistID] = current
     }
@@ -334,29 +287,30 @@ extension AppState {
         rollbackState.songCount = rollbackState.songs.count
         if let oldDetail = rollbackState.detail {
             let totalDurationRemoved = removedPairs.reduce(0) { $0 + ($1.song.duration ?? 0) }
-            let rolledBackDetail = PlaylistDetail(
-                id: oldDetail.id,
-                name: oldDetail.name,
-                comment: oldDetail.comment,
-                owner: oldDetail.owner,
-                coverArt: oldDetail.coverArt,
-                songCount: rollbackState.songs.count,
-                duration: (oldDetail.duration ?? 0) + totalDurationRemoved,
-                created: oldDetail.created,
-                changed: oldDetail.changed,
-                isPublic: oldDetail.isPublic,
-                isReadonly: oldDetail.isReadonly,
-                validUntil: oldDetail.validUntil,
-                entry: rollbackState.songs
+            let rolledBackDetail = oldDetail.withEntries(
+                rollbackState.songs,
+                duration: (oldDetail.duration ?? 0) + totalDurationRemoved
             )
             rollbackState.detail = rolledBackDetail
-            cachePlaylistDetail(rolledBackDetail)
-            await persistPlaylistDetailToDisk(rolledBackDetail)
-            try? await offlineRepository?.savePlaylistDetail(rolledBackDetail)
-            syncPlaylistSummaryWithDetail(rolledBackDetail)
+            await persistUpdatedPlaylistDetail(rolledBackDetail, saveOffline: true, syncSummary: true)
         }
         rollbackState.phase = .failed(error.localizedDescription)
         playlistLoadStates[playlistID] = rollbackState
+    }
+
+    func persistUpdatedPlaylistDetail(
+        _ detail: PlaylistDetail,
+        saveOffline: Bool = true,
+        syncSummary: Bool = false
+    ) async {
+        cachePlaylistDetail(detail)
+        await persistPlaylistDetailToDisk(detail)
+        if saveOffline {
+            try? await offlineRepository?.savePlaylistDetail(detail)
+        }
+        if syncSummary {
+            syncPlaylistSummaryWithDetail(detail)
+        }
     }
 
     func removeSongFromPlaylist(playlistID: String, at index: Int) async {
@@ -386,11 +340,6 @@ extension AppState {
         }
 
         await removeSongFromPlaylist(playlistID: playlistID, at: targetIndex)
-    }
-
-    func removeSongFromCurrentPlaylist(_ song: SubsonicSong) async {
-        guard let playlist = player.currentPlaylist else { return }
-        await removeSong(song, from: playlist)
     }
 
     func duplicatePlaylist(_ playlist: PlaylistSummary) async {
@@ -454,7 +403,6 @@ extension AppState {
         do {
             try await client.deletePlaylist(id: playlist.id)
         } catch {
-            connectionError = error.localizedDescription
             return
         }
         if player.currentPlaylist?.id == playlist.id {
@@ -475,5 +423,12 @@ extension AppState {
         try? await offlineRepository?.removePlaylist(id: playlist.id)
         invalidatePlaylistDetail(for: playlist.id)
         await refreshPlaylists()
+    }
+
+    func previewSmartQuery(_ query: SmartQuery) async throws -> [SubsonicSong] {
+        guard let engine = smartPlaylistEngine else {
+            throw SmartPlaylistError.notConnected
+        }
+        return try await engine.preview(query)
     }
 }

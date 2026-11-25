@@ -39,6 +39,31 @@ enum AudioMetadataWriter {
         return ext == "flac"
     }
 
+    static func rewriteAtomically(at url: URL, fileExtension: String, write: (FileHandle) throws -> Void) throws {
+        let tempURL = url.deletingLastPathComponent()
+            .appendingPathComponent(".\(UUID().uuidString).\(fileExtension)")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        let writer = try FileHandle(forWritingTo: tempURL)
+        defer { try? writer.close() }
+
+        try write(writer)
+        try writer.synchronize()
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: tempURL)
+    }
+
+    static func copyRemainder(from sourceURL: URL, offset: UInt64, to writer: FileHandle) throws {
+        let reader = try FileHandle(forReadingFrom: sourceURL)
+        defer { try? reader.close() }
+        try reader.seek(toOffset: offset)
+        while true {
+            let chunk = try reader.read(upToCount: 256 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            try writer.write(contentsOf: chunk)
+        }
+    }
+
     private static func readHeaderBytes(at url: URL, count: Int) -> [UInt8] {
         guard let handle = try? FileHandle(forReadingFrom: url),
               let data = try? handle.read(upToCount: count) else {
@@ -46,5 +71,17 @@ enum AudioMetadataWriter {
         }
         try? handle.close()
         return [UInt8](data)
+    }
+}
+
+extension Data {
+    mutating func appendBigEndian<T: FixedWidthInteger>(_ value: T) {
+        var encoded = value.bigEndian
+        Swift.withUnsafeBytes(of: &encoded) { append(contentsOf: $0) }
+    }
+
+    mutating func appendLittleEndian<T: FixedWidthInteger>(_ value: T) {
+        var encoded = value.littleEndian
+        Swift.withUnsafeBytes(of: &encoded) { append(contentsOf: $0) }
     }
 }

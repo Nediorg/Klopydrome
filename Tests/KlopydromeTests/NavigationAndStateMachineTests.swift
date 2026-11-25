@@ -44,15 +44,6 @@ final class NavigationAndStateMachineTests: XCTestCase {
         XCTAssertFalse(state.matches(summary))
     }
 
-    func testServerConfigEffectiveLyricsCountdownRespectsStoredPreference() {
-        var config = ServerConfig.empty
-        XCTAssertTrue(config.effectiveLyricsCountdownEnabled)
-        config.lyricsCountdownEnabled = false
-        XCTAssertFalse(config.effectiveLyricsCountdownEnabled)
-        config.lyricsCountdownEnabled = true
-        XCTAssertTrue(config.effectiveLyricsCountdownEnabled)
-    }
-
     func testSmartQueryDecodingNDJSONThrowsOnMalformedPayload() {
         XCTAssertThrowsError(try SmartQuery(decodingNDJSON: .object([:])))
         XCTAssertThrowsError(try SmartQuery(decodingNDJSON: .string("invalid")))

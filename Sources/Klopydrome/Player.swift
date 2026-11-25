@@ -75,19 +75,6 @@ final class Player {
         return nil
     }
 
-    var queueContextTitle: String? {
-        switch playbackContext {
-        case .playlist(let summary):
-            return summary.displayName
-        case .smartPlaylist(let smart):
-            return smart.name
-        case .album(let album):
-            return album.displayName
-        case nil:
-            return nil
-        }
-    }
-
     var queueContextSubtitle: String? {
         guard !queue.isEmpty else { return nil }
         switch playbackContext {
@@ -109,7 +96,6 @@ final class Player {
     var onTrackEnded: (() -> Void)?
     var onTrackCrossfaded: ((SubsonicSong) -> Void)?
     var onNextTrackPreloadRequest: ((SubsonicSong) -> URL?)?
-    var onCachedTrackURLRequest: ((SubsonicSong) -> URL?)?
     var onStreamRecordFinished: ((MPVPlaybackEngine.StreamRecordCompletion) -> Void)?
     var onLocalFilePlaybackFailed: ((SubsonicSong) -> Void)?
 
@@ -381,4 +367,10 @@ extension Player {
         center.previousTrackCommand.isEnabled = true
         center.changePlaybackPositionCommand.isEnabled = true
     }
+
+    #if DEBUG
+    func setEngineKindForTesting(_ kind: EngineKind) {
+        engineKind = kind
+    }
+    #endif
 }

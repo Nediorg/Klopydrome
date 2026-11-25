@@ -170,7 +170,7 @@ extension AppState {
 
     func coverArtData(for song: SubsonicSong) -> Data? {
         guard let coverArt = song.coverArt, let cache else { return nil }
-        for size in [0, 1200, 720, 360, 240] {
+        for size in CoverResolution.diskFallbackSizes {
             let key = CacheManager.coverKey(coverArt: coverArt, size: size)
             let fileURL = cache.fileURL(for: .covers, key: key)
             if let data = try? Data(contentsOf: fileURL), !data.isEmpty {
@@ -212,41 +212,46 @@ enum TrackDownload {
         let cancelled = OSAllocatedUnfairLock<Bool>(initialState: false)
         progress.cancellationHandler = { cancelled.withLock { $0 = true } }
 
-        guard FileManager.default.createFile(atPath: destinationURL.path, contents: nil),
-              let handle = try? FileHandle(forWritingTo: destinationURL) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        defer { try? handle.close() }
+        let ext = destinationURL.pathExtension.isEmpty ? "tmp" : destinationURL.pathExtension
+        let stagedURL = destinationURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(UUID().uuidString).\(ext)")
+        defer { try? FileManager.default.removeItem(at: stagedURL) }
 
         progress.publish()
         defer { progress.unpublish() }
         log.info("download started → \(destinationURL.lastPathComponent, privacy: .public)")
 
-        var written: Int64 = 0
-        for try await chunk in HTTPChunkStreamer.chunks(from: remoteURL) {
-            switch chunk {
-            case .head(let expectedContentLength):
-                if expectedContentLength > 0 {
-                    progress.totalUnitCount = expectedContentLength
+        let written = OSAllocatedUnfairLock<Int64>(initialState: 0)
+        do {
+            try await streamToFile(
+                url: remoteURL,
+                destination: stagedURL,
+                minimumExpectedBytes: 0,
+                validateAudioFile: true,
+                isCancelled: { cancelled.withLock { $0 } },
+                onProgress: { _ in },
+                onBytes: { received, expected in
+                    if expected > 0 && progress.totalUnitCount != expected {
+                        progress.totalUnitCount = expected
+                    }
+                    progress.completedUnitCount = received
+                    written.withLock { $0 = received }
                 }
-            case .body(let data):
-                if cancelled.withLock({ $0 }) { throw URLError(.cancelled) }
-                try handle.write(contentsOf: data)
-                written += Int64(data.count)
-                progress.completedUnitCount = written
-            }
-        }
-        if cancelled.withLock({ $0 }) {
+            )
+        } catch is CancellationError {
             throw URLError(.cancelled)
         }
-        if written == 0 {
+        guard written.withLock({ $0 }) > 0 else {
             throw URLError(.badServerResponse)
         }
-        guard AudioFileValidator.isValidAudioFile(at: destinationURL) else {
-            throw CocoaError(.fileReadCorruptFile)
+        await injectMetadataIfNeeded(metadata, into: stagedURL, log: log)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destinationURL.path) {
+            _ = try fm.replaceItemAt(destinationURL, withItemAt: stagedURL)
+        } else {
+            try fm.moveItem(at: stagedURL, to: destinationURL)
         }
-        await injectMetadataIfNeeded(metadata, into: destinationURL, log: log)
-        log.info("download finished: \(written) bytes")
+        log.info("download finished: \(written.withLock { $0 }) bytes")
     }
 
     private static func injectMetadataIfNeeded(
@@ -268,7 +273,8 @@ enum TrackDownload {
         minimumExpectedBytes: Int64 = 4096,
         validateAudioFile: Bool = false,
         isCancelled: @escaping @Sendable () -> Bool,
-        onProgress: @escaping @Sendable (Double) -> Void
+        onProgress: @escaping @Sendable (Double) -> Void,
+        onBytes: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws {
         guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
             throw CocoaError(.fileWriteUnknown)
@@ -283,10 +289,12 @@ enum TrackDownload {
             switch chunk {
             case .head(let contentLength):
                 expected = contentLength
+                onBytes?(received, expected)
             case .body(let data):
                 if isCancelled() { throw CancellationError() }
                 try handle.write(contentsOf: data)
                 received += Int64(data.count)
+                onBytes?(received, expected)
                 if expected > 0 {
                     let progress = min(1, Double(received) / Double(expected))
                     let now = Date()
@@ -298,7 +306,7 @@ enum TrackDownload {
             }
         }
         if isCancelled() { throw CancellationError() }
-        let minRequired = expected > 0 ? expected : max(4096, minimumExpectedBytes)
+        let minRequired = expected > 0 ? expected : minimumExpectedBytes
         guard received >= minRequired else {
             throw CocoaError(.fileReadCorruptFile)
         }

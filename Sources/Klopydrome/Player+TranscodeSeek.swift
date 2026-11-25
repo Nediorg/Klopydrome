@@ -56,18 +56,22 @@ extension Player {
         }
     }
 
-    private func performAVPTranscodeRestart(at target: Double) {
+    private func beginTranscodeRestart(at target: Double) -> URL? {
         guard let url = currentSourceURL,
-              let offsetURL = Self.transcodedSeekURL(from: url, at: target) else { return }
-        let player = ensureAVPlayer()
-        let offset = Double(max(0, Int(target)))
-        mpvStreamOffset = offset
+              let offsetURL = Self.transcodedSeekURL(from: url, at: target) else { return nil }
+        mpvStreamOffset = Double(max(0, Int(target)))
         mpvSeekRestartActive = true
         mpvRestartStepped = false
         currentTime = target
         heldSeekTarget = target
         heldSeekTargetTimestamp = CFAbsoluteTimeGetCurrent()
         isBuffering = true
+        return offsetURL
+    }
+
+    private func performAVPTranscodeRestart(at target: Double) {
+        guard let offsetURL = beginTranscodeRestart(at: target) else { return }
+        let player = ensureAVPlayer()
         player.pause()
         player.replaceCurrentItem(with: nil)
         let item = AVPlayerItem(url: offsetURL)
@@ -88,8 +92,7 @@ extension Player {
             currentTime = restartTarget
             return
         }
-        let crossesBuffer = abs(restartTarget - mpvRealPosition) >= transcodedSeekCushion
-        guard !crossesBuffer else {
+        guard !seekNeedsTranscodeRestart(to: restartTarget) else {
             if mpvEngine.isBuffering {
                 pendingSeekTime = restartTarget
                 currentTime = restartTarget
@@ -112,16 +115,7 @@ extension Player {
     /// `mpvStreamOffset` is recorded before the load so clock math stays
     /// consistent.
     func performTranscodeRestart(at target: Double) {
-        guard let url = currentSourceURL,
-              let offsetURL = Self.transcodedSeekURL(from: url, at: target) else { return }
-        let offset = Double(max(0, Int(target)))
-        mpvStreamOffset = offset
-        mpvSeekRestartActive = true
-        mpvRestartStepped = false
-        currentTime = target
-        heldSeekTarget = target
-        heldSeekTargetTimestamp = CFAbsoluteTimeGetCurrent()
-        isBuffering = true
+        guard let offsetURL = beginTranscodeRestart(at: target) else { return }
         mpvEngine.pause()
         loadMPVStream(url: offsetURL, streamRecordURL: nil)
     }

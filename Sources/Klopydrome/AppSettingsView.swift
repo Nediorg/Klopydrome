@@ -61,8 +61,40 @@ private struct AdvancedSettingsView: View {
         .formStyle(.grouped)
         .padding()
         .onChange(of: app.serverConfig) { _, _ in
-            app.saveSettings()
+            app.persist()
             app.refreshDiscordRichPresence()
+        }
+    }
+}
+
+struct DebugSettingsSection: View {
+    @AppStorage("debugShowPlayerState") private var debugShowPlayerState = false
+
+    var body: some View {
+        Section("Debug".localized) {
+            Toggle("Developer Mode".localized, isOn: $debugShowPlayerState)
+        }
+    }
+}
+
+struct DiscordStatusRow: View {
+    @Environment(AppState.self) private var app
+
+    var body: some View {
+        LabeledContent("Status".localized) {
+            Text(app.discordConnectionStatus.label.localized)
+                .foregroundStyle(statusColor)
+        }
+        .help(
+            "Current Discord connection status. If there is no activity, check that Discord is running and the Application ID is correct.".localized
+        )
+    }
+
+    private var statusColor: Color {
+        switch app.discordConnectionStatus {
+        case .connected: return .green
+        case .idle: return .secondary
+        default: return .red
         }
     }
 }
