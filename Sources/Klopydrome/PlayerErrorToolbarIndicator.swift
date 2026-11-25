@@ -30,7 +30,7 @@ struct PlayerErrorToolbarIndicator: View {
                             .foregroundStyle(.primary)
                         Spacer()
                         Button {
-                            app.player.lastError = nil
+                            app.player.clearError()
                             showPopover = false
                         } label: {
                             Image(systemName: "xmark")

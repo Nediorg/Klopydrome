@@ -174,9 +174,7 @@ struct QueuePanelView: View {
     private func select(_ song: SubsonicSong, at index: Int) {
         switch selectedTab {
         case .upNext:
-            if app.player.queue.indices.contains(index) {
-                app.player.jump(to: index)
-            }
+            app.jumpToQueueIndex(index)
         case .history:
             app.play(song)
         }
@@ -316,11 +314,12 @@ struct QueueTrackRow: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 14))
                             .foregroundStyle(Color.secondary)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Remove from Queue".localized)
+                    .accessibilityLabel("Remove from Queue".localized)
                     .transition(.identity)
                 }
 

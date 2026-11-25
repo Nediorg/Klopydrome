@@ -15,7 +15,7 @@ struct RuleRow: View {
                 .opacity(hovering ? 0.8 : 0.25)
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
-                .draggable(QueryDrag(nodeID: node.id, isGroup: false))
+                .draggable(QueryDrag(nodeID: node.id))
                 .accessibilityLabel("Move Rule".localized)
                 .accessibilityAddTraits(.isButton)
 

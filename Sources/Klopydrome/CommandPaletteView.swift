@@ -88,7 +88,7 @@ extension CommandPaletteView {
 
             TextField("Search or jump to…".localized, text: $query)
                 .textFieldStyle(.plain)
-                .font(.system(size: 15, weight: .regular))
+                .font(.body)
                 .focused($isTextFieldFocused)
 
             if isSearchingRemote {
@@ -96,7 +96,7 @@ extension CommandPaletteView {
                     .controlSize(.small)
             }
 
-            Text("esc")
+            Text("Esc".localized)
                 .font(.system(size: 10, weight: .medium, design: .rounded))
                 .foregroundStyle(AMColor.secondaryText)
                 .padding(.horizontal, 6)
@@ -144,7 +144,7 @@ extension CommandPaletteView {
             if !groupItems.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(group.label)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(AMColor.secondaryText)
                         .padding(.horizontal, 8)
                         .padding(.top, 4)
@@ -154,6 +154,10 @@ extension CommandPaletteView {
                         rowView(for: item, isHighlighted: idx == highlightedIndex)
                             .id(item.id)
                             .onTapGesture {
+                                execute(item)
+                            }
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction {
                                 execute(item)
                             }
                     }
@@ -309,7 +313,7 @@ extension CommandPaletteView {
             for album in res.albums.prefix(5) {
                 results.append(CommandPaletteItem(
                     id: "remote_album_\(album.id)",
-                    title: album.title ?? album.album ?? album.name ?? "Untitled",
+                    title: album.title ?? album.album ?? album.name ?? "Untitled".localized,
                     subtitle: album.artist,
                     icon: "square.stack",
                     coverArt: album.coverArt,

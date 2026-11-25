@@ -5,13 +5,18 @@ extension SmartPlaylistEditorView {
 
     func load() async {
         if var server {
-            isLoadingInitialRules = true
-            defer { isLoadingInitialRules = false }
-            server.query = await app.loadServerRules(id: server.id)
-            loadServer(server)
+            initialLoadState = .loading
+            do {
+                server.query = try await app.fetchServerRules(id: server.id)
+                loadServer(server)
+                initialLoadState = .ready
+            } catch {
+                initialLoadState = .failed(error.localizedDescription)
+            }
             return
         }
         loadLocal()
+        initialLoadState = .ready
     }
 
     func loadServer(_ server: ServerSmartPlaylist) {

@@ -1,3 +1,4 @@
+import NavidromeClient
 import SwiftUI
 
 struct VolumeEdgeButton: View {
@@ -13,7 +14,7 @@ struct VolumeEdgeButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 11))
+                .font(.caption)
                 .foregroundStyle(isHovering ? Color.primary.opacity(0.9) : Color.secondary)
                 .offset(x: symbolOffset)
                 .frame(width: Self.hitBoxSide, height: Self.hitBoxSide)

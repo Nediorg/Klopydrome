@@ -163,7 +163,7 @@ struct GroupRecursiveView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
-                .draggable(QueryDrag(nodeID: group.id, isGroup: true))
+                .draggable(QueryDrag(nodeID: group.id))
                 .help("Move group".localized)
                 .accessibilityLabel("Move group".localized)
 

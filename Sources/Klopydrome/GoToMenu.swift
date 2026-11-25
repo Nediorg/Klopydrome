@@ -85,29 +85,38 @@ private func addArtistAlbumItems(to menu: NSMenu, for song: SubsonicSong, helper
 }
 
 @MainActor
+private func makeGoToItem(
+    title: String,
+    symbol: String,
+    action: Selector? = nil,
+    target: GoToMenuHelper? = nil
+) -> NSMenuItem {
+    let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+    item.target = target
+    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    return item
+}
+
+@MainActor
 private func addActivePlaybackPlaylistItem(to menu: NSMenu, helper: GoToMenuHelper) -> Bool {
     if let current = helper.appState.player.currentPlaylist {
         helper.singlePlaylist = current
-        let item = NSMenuItem(
+        menu.addItem(makeGoToItem(
             title: "Go to Playlist".localized,
+            symbol: "music.note.list",
             action: #selector(GoToMenuHelper.goToSinglePlaylist),
-            keyEquivalent: ""
-        )
-        item.target = helper
-        item.image = NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)
-        menu.addItem(item)
+            target: helper
+        ))
         return true
     }
     if case .smartPlaylist(let smart) = helper.appState.player.playbackContext {
         helper.singleSmartPlaylist = smart
-        let item = NSMenuItem(
+        menu.addItem(makeGoToItem(
             title: "Go to Playlist".localized,
+            symbol: "gearshape",
             action: #selector(GoToMenuHelper.goToSmartPlaylist),
-            keyEquivalent: ""
-        )
-        item.target = helper
-        item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
-        menu.addItem(item)
+            target: helper
+        ))
         return true
     }
     return false
@@ -122,21 +131,14 @@ private func addPlaylistItems(to menu: NSMenu, for song: SubsonicSong, helper: G
     let containing = helper.appState.playlistsContaining(song)
     if containing.count == 1, let playlist = containing.first {
         helper.singlePlaylist = playlist
-        let item = NSMenuItem(
+        menu.addItem(makeGoToItem(
             title: "Go to Playlist".localized,
+            symbol: "music.note.list",
             action: #selector(GoToMenuHelper.goToSinglePlaylist),
-            keyEquivalent: ""
-        )
-        item.target = helper
-        item.image = NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)
-        menu.addItem(item)
+            target: helper
+        ))
     } else if containing.count > 1 {
-        let parent = NSMenuItem(
-            title: "Go to Playlist".localized,
-            action: nil,
-            keyEquivalent: ""
-        )
-        parent.image = NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)
+        let parent = makeGoToItem(title: "Go to Playlist".localized, symbol: "music.note.list")
         let submenu = NSMenu()
         for playlist in containing {
             let item = NSMenuItem(

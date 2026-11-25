@@ -181,7 +181,7 @@ private struct ToolbarVolumeControl: View {
         HStack(spacing: 4) {
             VolumeEdgeButton(
                 systemImage: "speaker.fill",
-                label: L10n.text("action.volume.mute"),
+                label: "Mute".localized,
                 symbolOffset: 7
             ) {
                 player.volume = 0
@@ -191,7 +191,7 @@ private struct ToolbarVolumeControl: View {
                 .help("Volume".localized)
             VolumeEdgeButton(
                 systemImage: "speaker.wave.3.fill",
-                label: L10n.text("action.volume.maximum")
+                label: "Maximum volume".localized
             ) {
                 player.volume = 1
             }

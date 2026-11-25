@@ -3,18 +3,10 @@ import NavidromeClient
 
 extension AppState {
     func passwordForLoginPrefill(for profile: ServerProfile? = nil) -> String? {
-        let target = profile ?? activeProfile
-        if let target {
-            if let pw = KeychainStore.password(account: target.keychainAccount), !pw.isEmpty {
-                cachedKeychainPassword = pw
-                didReadKeychainPassword = true
-                return pw
-            }
-            if let pw = KeychainStore.password(account: target.username), !pw.isEmpty {
-                cachedKeychainPassword = pw
-                didReadKeychainPassword = true
-                return pw
-            }
+        if let target = profile ?? activeProfile, let pw = passwordForProfile(target) {
+            cachedKeychainPassword = pw
+            didReadKeychainPassword = true
+            return pw
         }
         if didReadKeychainPassword { return cachedKeychainPassword }
         didReadKeychainPassword = true
@@ -189,8 +181,7 @@ extension AppState {
         library.recentAlbums = albums
         library.recentAlbumsLoaded = true
         library.recentAllLoaded = true
-        library.favoritesSongs = songs.filter { $0.starred != nil || starOverrides[$0.id] == true }
-        library.favoritesLoaded = true
+        replaceFavorites(songs: songs.filter { $0.starred != nil || starOverrides[$0.id] == true })
         library.playlists = playlists
         library.playlistsLoaded = true
         library.artistIndexes = offlineArtistIndexes(from: songs)
@@ -298,13 +289,7 @@ extension AppState {
             updateConnectionState(.unconfigured)
             return
         }
-        stopReconnectLoop()
-        warmupTask?.cancel()
-        warmupTask = nil
-        stopScanStatusPolling()
-        cancelPlaylistLoads()
-        lyricsTask?.cancel()
-        lyricsTask = nil
+        suspendSessionTasks(stopReconnect: true)
         pauseDownloadWorkerForOffline()
 
         client = nil
@@ -320,12 +305,7 @@ extension AppState {
         await setupOfflineRepository(host: storageKey)
         await restoreOfflineLibrary()
         await applyCacheLimits()
-        CoverArtStore.shared.configure(
-            client: nil,
-            cache: offlineCache,
-            coverResolution: serverConfig.coverResolution ?? .high,
-            adaptiveCellularDataEnabled: serverConfig.effectiveAdaptiveCellularDataEnabled
-        )
+        configureCoverArt(client: nil, cache: offlineCache)
     }
 
     func offlineArtists(from songs: [SubsonicSong]) -> [Artist] {

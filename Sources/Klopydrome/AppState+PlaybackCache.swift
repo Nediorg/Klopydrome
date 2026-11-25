@@ -59,7 +59,7 @@ extension AppState {
             let recordURL = beginAutomaticPlaybackCache(for: song, streamURL: stream)
             play(url: stream, streamRecordURL: recordURL)
         } else {
-            player.handleEngineFailure("Unavailable".localized)
+            player.reportFailure("Unavailable".localized)
         }
     }
 

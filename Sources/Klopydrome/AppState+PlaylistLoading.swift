@@ -43,11 +43,7 @@ extension AppState {
 
         let hasLoadedSongs = !(playlistLoadStates[id]?.songs.isEmpty ?? true)
         var state = playlistLoadStates[id] ?? PlaylistLoadState(summary: playlist, existing: existing)
-        if !hasLoadedSongs {
-            state.isLoading = true
-            state.error = nil
-        }
-        state.isSyncing = true
+        state.phase = hasLoadedSongs ? .syncing : .loading
         playlistLoadStates[id] = state
 
         playlistLoadTasks[id] = Task { [weak self, client] in
@@ -71,7 +67,7 @@ extension AppState {
                     self.installCompletedPlaylist(cached, for: playlist)
                 } else if self.playlistLoadStates[id] == nil {
                     var state = PlaylistLoadState(summary: playlist, existing: existing)
-                    state.isLoading = false
+                    state.phase = .idle
                     self.playlistLoadStates[id] = state
                 }
                 self.playlistLoadTasks[id] = nil
@@ -124,21 +120,21 @@ extension AppState {
         playlistLoadStates = [:]
     }
 
-    func cancelPlaylistLoad(for playlistID: String) {
+    func cancelPlaylistLoad(for playlistID: String, clearState: Bool = true) {
         playlistLoadTasks[playlistID]?.cancel()
         playlistLoadTasks[playlistID] = nil
         playlistLoadTokens[playlistID] = nil
-        playlistLoadStates[playlistID] = nil
+        if clearState {
+            playlistLoadStates[playlistID] = nil
+        } else if var state = playlistLoadStates[playlistID],
+                  state.phase == .syncing || state.phase == .loading {
+            state.phase = .idle
+            playlistLoadStates[playlistID] = state
+        }
     }
 
     func cancelPlaylistTask(for playlistID: String) {
-        playlistLoadTasks[playlistID]?.cancel()
-        playlistLoadTasks[playlistID] = nil
-        playlistLoadTokens[playlistID] = nil
-        if var state = playlistLoadStates[playlistID] {
-            state.isSyncing = false
-            playlistLoadStates[playlistID] = state
-        }
+        cancelPlaylistLoad(for: playlistID, clearState: false)
     }
 
     private func hydratePlaylistFromDiskCache(
@@ -161,7 +157,7 @@ extension AppState {
         if state.songs.isEmpty {
             state.detail = diskCached
             state.songs = diskCached.entry ?? []
-            state.isLoading = false
+            state.phase = .syncing
             playlistLoadStates[id] = state
             cachePlaylistDetail(diskCached)
         }
@@ -190,11 +186,7 @@ extension AppState {
                 state.detail = offline
                 state.songs = offline.entry ?? []
             }
-            state.isLoading = false
-            state.isSyncing = false
-            if state.songs.isEmpty {
-                state.error = error.localizedDescription
-            }
+            state.phase = state.songs.isEmpty ? .failed(error.localizedDescription) : .idle
             playlistLoadStates[id] = state
         }
         guard playlistLoadTokens[id] == token else { return }
@@ -234,10 +226,7 @@ extension AppState {
 
         state.detail = detail
         state.songs = songs
-        state.isLoading = false
-        state.isSyncing = false
-        state.isComplete = true
-        state.error = nil
+        state.phase = .complete
         playlistLoadStates[id] = state
         recordPlaylistAccess(id)
 
@@ -276,9 +265,7 @@ extension AppState {
         var state = PlaylistLoadState(summary: playlist)
         state.detail = detail
         state.songs = detail.entry ?? []
-        state.isComplete = true
-        state.isLoading = false
-        state.isSyncing = false
+        state.phase = .complete
         playlistLoadStates[playlist.id] = state
     }
 
@@ -318,12 +305,11 @@ extension AppState {
         )
     }
 
-    func simulatePlaylistLoadError(for playlistID: String, message: String = "The request timed out.") {
+    func simulatePlaylistLoadError(for playlistID: String, message: String) {
         cancelPlaylistLoad(for: playlistID)
         if let summary = library.playlists.first(where: { $0.id == playlistID }) ?? nav.selectedPlaylist {
             var state = PlaylistLoadState(summary: summary)
-            state.isLoading = false
-            state.error = message
+            state.phase = .failed(message)
             state.songs = []
             playlistLoadStates[playlistID] = state
         }

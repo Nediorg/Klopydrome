@@ -26,10 +26,7 @@ struct GenreDetailView: View {
     }
 
     private var playableSongs: [SubsonicSong] {
-        if app.isOfflineSession {
-            return sortedSongs.filter { app.isCached($0) }
-        }
-        return sortedSongs
+        app.playableSongs(sortedSongs)
     }
 
     private var totalDuration: Int {
@@ -174,7 +171,7 @@ struct GenreDetailView: View {
             Spacer()
 
             RoundEllipsisMenu {
-                GenreContextMenuItems(genreName: genreName, songs: playableSongs)
+                GenreContextMenuItems(genreName: genreName, songs: sortedSongs)
             }
             .disabled(playableSongs.isEmpty)
             .help("Genre Actions".localized)

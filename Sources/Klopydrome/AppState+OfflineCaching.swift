@@ -65,8 +65,7 @@ extension AppState {
         Task {
             guard let result = try? await client.getStarred2() else { return }
             await MainActor.run {
-                self.library.favoritesSongs = result.songs
-                self.library.favoritesLoaded = true
+                self.replaceFavorites(songs: result.songs)
                 guard !result.songs.isEmpty else { return }
                 self.cacheSongs(result.songs, title: "Favorite tracks".localized)
             }
@@ -77,8 +76,7 @@ extension AppState {
         guard let client else { return }
         Task {
             guard let result = try? await client.getStarred2() else { return }
-            self.library.favoritesAlbums = result.albums
-            self.library.favoritesLoaded = true
+            self.replaceFavorites(albums: result.albums)
             await self.enqueueAlbumsForCaching(result.albums)
         }
     }

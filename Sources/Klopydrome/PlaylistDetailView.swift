@@ -126,9 +126,8 @@ struct PlaylistDetailView: View {
                             .padding(.vertical, 32)
                         } else {
                             ContentUnavailableView(
-                                "No Playlists".localized,
-                                systemImage: "music.note.list",
-                                description: Text("Create a playlist to group your music.".localized)
+                                "No Songs".localized,
+                                systemImage: "music.note.list"
                             )
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 32)
@@ -247,7 +246,7 @@ struct PlaylistDetailView: View {
             }
             Button("Cancel".localized, role: .cancel) {}
         }
-        .inWindowModal(isPresented: $showingCommentModal) {
+        .sheet(isPresented: $showingCommentModal) {
             PlaylistCommentModal(
                 title: currentDetail.displayName,
                 comment: currentDetail.comment ?? "",
@@ -376,14 +375,10 @@ extension PlaylistDetailView {
         }
         .buttonStyle(.plain)
         .onHover { commentHovered = $0 }
-        .help("Show full description".localized)
     }
 
     var playableSongs: [SubsonicSong] {
-        if app.isOfflineSession {
-            return rows.filter { app.isCached($0) }
-        }
-        return rows
+        app.playableSongs(rows)
     }
 }
 

@@ -30,12 +30,7 @@ extension Player {
         }
         resetRemoteStreamRecovery()
         resetSeekState()
-        hasReportedFailure = true
-        lastError = message
-        isPlaying = false
-        isLoading = false
-        isBuffering = false
-        updateNowPlayingInfo()
+        reportFailure(message)
     }
 
     func resetRemoteStreamRecovery() {

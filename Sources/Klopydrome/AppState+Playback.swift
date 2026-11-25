@@ -101,6 +101,15 @@ extension AppState {
         player.onDiscordPresenceUpdate = { [weak self] in
             self?.refreshDiscordRichPresence()
         }
+        player.onArtworkLoaded = { coverArt, image in
+            let controller = MiniPlayerPanelController.shared
+            guard controller.isPanelActive else { return }
+            MiniPlayerVariableBlurCache.shared.prewarmBlur(
+                coverArt: coverArt,
+                source: image,
+                size: controller.userCompactSide
+            )
+        }
         DiscordRPCTransport.onStatusChange = { [weak self] status in
             Task { @MainActor in
                 guard let self, self.discordConnectionStatus != status else { return }
@@ -120,29 +129,55 @@ extension AppState {
             self?.handleLocalCacheFailure(for: song)
         }
         player.onTrackEnded = { [weak self] in
-            guard let self else { return }
-            self.discordSnoozeSongID = nil
-            let skipScrobble = self.player.skipNextSubmissionScrobble
-            self.player.skipNextSubmissionScrobble = false
-            if !skipScrobble, self.scrobblingEnabled, let ended = self.player.currentSong {
-                let id = ended.id
-                let capturedClient = self.client
-                Task { try? await capturedClient?.scrobble(id: id, submission: true) }
-            }
-            self.player.trackDidFinish()
+            self?.handleTrackEnded()
         }
         player.onTrackCrossfaded = { [weak self] ended in
-            guard let self else { return }
-            self.discordSnoozeSongID = nil
-            if self.scrobblingEnabled {
-                let id = ended.id
-                let capturedClient = self.client
-                Task { try? await capturedClient?.scrobble(id: id, submission: true) }
-            }
-            if let promoted = self.player.currentSong {
-                self.handleTrackPromoted(promoted)
-            }
+            self?.handleTrackCrossfaded(ended)
         }
+    }
+
+    private func handleTrackEnded() {
+        discordSnoozeSongID = nil
+        let skipScrobble = player.skipNextSubmissionScrobble
+        player.skipNextSubmissionScrobble = false
+        if !skipScrobble, scrobblingEnabled, let ended = player.currentSong {
+            let id = ended.id
+            let capturedClient = client
+            Task { try? await capturedClient?.scrobble(id: id, submission: true) }
+        }
+        player.trackDidFinish()
+    }
+
+    private func handleTrackCrossfaded(_ ended: SubsonicSong) {
+        discordSnoozeSongID = nil
+        if scrobblingEnabled {
+            let id = ended.id
+            let capturedClient = client
+            Task { try? await capturedClient?.scrobble(id: id, submission: true) }
+        }
+        if let promoted = player.currentSong {
+            handleTrackPromoted(promoted)
+        }
+    }
+
+    private enum QueueInsertPosition {
+        case next
+        case later
+        case index(Int)
+    }
+
+    func isPlayable(_ song: SubsonicSong) -> Bool {
+        !isOfflineSession || isCached(song)
+    }
+
+    func playableSongs(_ songs: [SubsonicSong]) -> [SubsonicSong] {
+        isOfflineSession ? songs.filter { isCached($0) } : songs
+    }
+
+    func jumpToQueueIndex(_ index: Int) {
+        guard player.queue.indices.contains(index) else { return }
+        guard isPlayable(player.queue[index]) else { return }
+        player.jump(to: index)
     }
 
     func playNext(_ song: SubsonicSong) {
@@ -150,18 +185,7 @@ extension AppState {
     }
 
     func playNext(_ songs: [SubsonicSong]) {
-        guard !songs.isEmpty else { return }
-        let playable = isOfflineSession ? songs.filter { isCached($0) } : songs
-        guard !playable.isEmpty else { return }
-        guard !player.queue.isEmpty else {
-            play(playable, at: 0)
-            return
-        }
-        var queue = player.queue
-        let insertAt = min(player.currentIndex + 1, queue.count)
-        queue.insert(contentsOf: playable, at: insertAt)
-        player.queue = queue
-        player.syncPreloadedNextWithQueue()
+        enqueue(songs, at: .next, startIfEmpty: true)
     }
 
     func playLater(_ song: SubsonicSong) {
@@ -169,19 +193,10 @@ extension AppState {
     }
 
     func playLater(_ songs: [SubsonicSong]) {
-        guard !songs.isEmpty else { return }
-        let playable = isOfflineSession ? songs.filter { isCached($0) } : songs
-        guard !playable.isEmpty else { return }
-        guard !player.queue.isEmpty else {
-            play(playable, at: 0)
-            return
-        }
-        player.queue.append(contentsOf: playable)
-        player.syncPreloadedNextWithQueue()
+        enqueue(songs, at: .later, startIfEmpty: true)
     }
 
     func clearQueue() {
-        player.stop()
         player.setQueue([])
     }
 
@@ -189,15 +204,32 @@ extension AppState {
         player.remove(at: index)
     }
 
+    func removeFromQueue(at indices: IndexSet) {
+        player.removeBatch(at: indices)
+    }
+
     func insertIntoQueue(_ songs: [SubsonicSong], at index: Int) {
-        let playable = isOfflineSession ? songs.filter { isCached($0) } : songs
+        enqueue(songs, at: .index(index), startIfEmpty: false)
+    }
+
+    private func enqueue(_ songs: [SubsonicSong], at position: QueueInsertPosition, startIfEmpty: Bool) {
+        guard !songs.isEmpty else { return }
+        let playable = playableSongs(songs)
         guard !playable.isEmpty else { return }
-        let clampedIndex = min(max(index, 0), player.queue.count)
-        player.queue.insert(contentsOf: playable, at: clampedIndex)
-        if clampedIndex <= player.currentIndex {
-            player.currentIndex += playable.count
+        if startIfEmpty && player.queue.isEmpty {
+            play(playable, at: 0)
+            return
         }
-        player.syncPreloadedNextWithQueue()
+        let targetIndex: Int
+        switch position {
+        case .next:
+            targetIndex = min(player.currentIndex + 1, player.queue.count)
+        case .later:
+            targetIndex = player.queue.count
+        case .index(let index):
+            targetIndex = index
+        }
+        player.insert(playable, at: targetIndex)
     }
 
     func moveInQueue(fromOffsets offsets: IndexSet, toOffset destination: Int) {
@@ -215,22 +247,20 @@ extension AppState {
         context: PlaybackContext? = nil
     ) {
         guard !songs.isEmpty else { return }
-        let playableSongs: [SubsonicSong]
+        let playable = playableSongs(songs)
+        guard !playable.isEmpty else { return }
         let playIndex: Int
         if isOfflineSession {
             let targetSong = songs.indices.contains(index) ? songs[index] : nil
-            playableSongs = songs.filter { isCached($0) }
-            guard !playableSongs.isEmpty else { return }
-            if let targetSong, let matchedIndex = playableSongs.firstIndex(where: { $0.id == targetSong.id }) {
+            if let targetSong, let matchedIndex = playable.firstIndex(where: { $0.id == targetSong.id }) {
                 playIndex = matchedIndex
             } else {
                 playIndex = 0
             }
         } else {
-            playableSongs = songs
-            playIndex = min(max(0, index), songs.count - 1)
+            playIndex = min(max(0, index), playable.count - 1)
         }
-        player.setQueue(playableSongs, startAt: playIndex, context: context)
+        player.setQueue(playable, startAt: playIndex, context: context)
     }
 
     func play(
@@ -251,7 +281,7 @@ extension AppState {
         context: PlaybackContext? = nil
     ) {
         guard !songs.isEmpty else { return }
-        let playable = isOfflineSession ? songs.filter { isCached($0) } : songs
+        let playable = playableSongs(songs)
         guard !playable.isEmpty else { return }
         player.shufflePreferenceEnabled = true
         let startIndex = Int.random(in: 0..<playable.count)
@@ -419,8 +449,7 @@ extension AppState {
         prepareActiveTrackSession(for: song)
         if startLocalOrBuffered(song) { return }
         guard let url = streamURL(for: song) else {
-            player.lastError = "This track is not downloaded for offline listening.".localized
-            player.isLoading = false
+            player.reportFailure("This track is not downloaded for offline listening.".localized)
             return
         }
         play(url: url)

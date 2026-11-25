@@ -183,7 +183,7 @@ private struct DownloadTaskRow: View {
 
                             if task.totalCount > 1 {
                                 Text("\(task.completedCount)/\(task.totalCount)")
-                                    .font(.system(size: 9, design: .monospaced))
+                                    .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -222,11 +222,12 @@ private struct DownloadTaskRow: View {
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                        .frame(width: 18, height: 18)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(isExpanded ? "Collapse Tracks".localized : "Show Tracks".localized)
+                .accessibilityLabel(isExpanded ? "Collapse Tracks".localized : "Show Tracks".localized)
             }
 
             Button {
@@ -235,11 +236,11 @@ private struct DownloadTaskRow: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .frame(width: 18, height: 18)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Undo".localized)
+            .help("Cancel Download".localized)
             .accessibilityLabel("Cancel Download".localized)
         }
     }
@@ -381,11 +382,12 @@ private struct TaskTrackRow: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 14, height: 14)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Cancel Track".localized)
+                .accessibilityLabel("Cancel Track".localized)
             }
         } else if isHovered {
             Button {
@@ -394,11 +396,12 @@ private struct TaskTrackRow: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .frame(width: 14, height: 14)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Cancel Track".localized)
+            .accessibilityLabel("Cancel Track".localized)
         } else {
             Image(systemName: "clock")
                 .font(.system(size: 9))
@@ -414,14 +417,26 @@ private struct DownloadRow: View {
 
     @Environment(AppState.self) private var app
 
+    private var isCurrent: Bool { app.player.currentSong?.id == song.id }
+
     var body: some View {
         HStack(spacing: 8) {
-            CoverArtView(coverArt: song.coverArt, size: 34)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            ZStack {
+                CoverArtView(coverArt: song.coverArt, size: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                if isCurrent {
+                    Color.black.opacity(0.35)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    Image(systemName: "speaker.wave.2.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(width: 34, height: 34)
             VStack(alignment: .leading, spacing: 0) {
                 Text(song.displayTitle)
                     .font(AMFont.miniTitle)
-                    .foregroundStyle(app.player.currentSong?.id == song.id ? AMColor.accent : Color.primary)
+                    .foregroundStyle(isCurrent ? AMColor.accent : Color.primary)
                     .lineLimit(1)
                 if let artist = song.artist, !artist.isEmpty {
                     Text(artist)
@@ -442,11 +457,11 @@ private struct DownloadRow: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Undo".localized)
+                .help("Cancel Download".localized)
                 .accessibilityLabel("Cancel Download".localized)
             }
         }

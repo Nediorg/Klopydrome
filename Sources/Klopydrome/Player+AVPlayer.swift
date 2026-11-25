@@ -133,13 +133,7 @@ extension Player {
     }
 
     func handleFailure(_ error: Error?) {
-        guard !hasReportedFailure else { return }
-        hasReportedFailure = true
-        lastError = Self.formatAVPlayerError(error)
-        isPlaying = false
-        isLoading = false
-        isBuffering = false
-        updateNowPlayingInfo()
+        reportFailure(Self.formatAVPlayerError(error))
     }
 
     func handleAVPPeriodicUpdate(_ time: CMTime) {

@@ -167,7 +167,7 @@ struct MiniPlayerView: View {
 }
 
 private struct MiniPlayerControlsLayer: View {
-    private static let trackActionSide: CGFloat = 21
+    private static let trackActionSide: CGFloat = 24
 
     @Environment(AppState.self) private var app
 

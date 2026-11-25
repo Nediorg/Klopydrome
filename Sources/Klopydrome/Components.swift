@@ -155,6 +155,17 @@ struct PlaybackSlider: View {
             .frame(height: 18, alignment: .bottom)
             .contentShape(Rectangle())
             .gesture(drag(width: width))
+            .focusable()
+            .onKeyPress(.leftArrow) {
+                guard app.player.trackDuration > 0 else { return .ignored }
+                app.player.seek(to: max(app.player.currentTime - 10, 0))
+                return .handled
+            }
+            .onKeyPress(.rightArrow) {
+                guard app.player.trackDuration > 0 else { return .ignored }
+                app.player.seek(to: min(app.player.currentTime + 10, app.player.trackDuration))
+                return .handled
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Playback position".localized)
             .accessibilityValue(app.player.formattedCurrentTime())
@@ -264,7 +275,7 @@ struct SongEllipsisMenu: View {
 
     private var resolvedSide: CGFloat {
         if let side { return side }
-        return compact ? 22 : 28
+        return compact ? 24 : 28
     }
 
     var body: some View {
@@ -393,7 +404,7 @@ struct ActionPillLabel: View {
         .background(Capsule().fill(fillColor))
         .overlay(Capsule().strokeBorder(filled ? Color.clear : Color.secondary.opacity(0.5)))
         .foregroundStyle(filled ? .white : Color.primary)
-        .animation(.snappy(duration: 0.15), value: hovering)
+        .animation(Motion.spring(.snappy(duration: 0.15)), value: hovering)
     }
 
     private var fillColor: Color {
@@ -443,6 +454,8 @@ struct EditRulesButton: View {
             }
             .foregroundStyle(AMColor.accent)
             .brightness(hovered ? 0.15 : 0)
+            .padding(.vertical, 4)
+            .frame(minHeight: 24)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

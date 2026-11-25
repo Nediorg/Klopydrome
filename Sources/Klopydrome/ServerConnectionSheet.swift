@@ -122,7 +122,7 @@ struct ServerConnectionSheet: View {
 
                 Spacer()
 
-                Button("Cancel".localized) {
+                Button("Cancel".localized, role: .cancel) {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)

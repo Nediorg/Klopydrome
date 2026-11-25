@@ -80,7 +80,23 @@ extension AppState {
         pushDestination(.playlist(playlist))
     }
 
-    private func pushDestination(_ destination: NavigationState.Destination) {
+    func selectSection(_ section: NavigationState.Section) {
+        nav.selected = section
+        nav.selectedPlaylist = nil
+        nav.history.removeAll()
+        nav.forwardHistory.removeAll()
+        nav.navVersion += 1
+    }
+
+    func selectPlaylist(_ playlist: PlaylistSummary) {
+        nav.selected = .playlists
+        nav.selectedPlaylist = playlist
+        nav.history.removeAll()
+        nav.forwardHistory.removeAll()
+        nav.navVersion += 1
+    }
+
+    func pushDestination(_ destination: NavigationState.Destination) {
         MiniPlayerPanelController.shared.closeForLibraryNavigation()
         nav.history.append(destination)
         nav.forwardHistory.removeAll()

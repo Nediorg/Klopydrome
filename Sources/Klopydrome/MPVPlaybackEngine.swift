@@ -116,7 +116,7 @@ final class MPVPlaybackEngine {
         guard mpv == nil else { return }
         guard let handle = mpv_create() else {
             throw NSError(domain: "MPVPlaybackEngine", code: -1,
-                          userInfo: [NSLocalizedDescriptionKey: "Failed to create mpv context"])
+                          userInfo: [NSLocalizedDescriptionKey: "Failed to create mpv context".localized])
         }
         mpv = handle
         pump.configure(mpv: handle, engine: self)
@@ -156,7 +156,7 @@ final class MPVPlaybackEngine {
                 Unmanaged.passUnretained(pump).release()
             }
             throw NSError(domain: "MPVPlaybackEngine", code: -1,
-                          userInfo: [NSLocalizedDescriptionKey: "Failed to initialize mpv"])
+                          userInfo: [NSLocalizedDescriptionKey: "Failed to initialize mpv".localized])
         }
         applyVolume()
         applyAudioFilter()

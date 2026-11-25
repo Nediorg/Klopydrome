@@ -31,13 +31,23 @@ struct SmartPlaylistEditorView: View {
     @State var confirmingDiscard = false
     @State var ruleCount = 0
     @FocusState private var nameFocused: Bool
-    @State var isLoadingInitialRules: Bool
+    @State var initialLoadState: InitialLoadState
+
+    enum InitialLoadState: Equatable {
+        case loading
+        case ready
+        case failed(String)
+    }
+
+    var isLoadingInitialRules: Bool {
+        initialLoadState == .loading
+    }
 
     init(playlist: SmartPlaylist? = nil, server: ServerSmartPlaylist? = nil, onDismiss: (() -> Void)? = nil) {
         self.playlist = playlist
         self.server = server
         self.onDismiss = onDismiss
-        _isLoadingInitialRules = State(initialValue: server != nil)
+        _initialLoadState = State(initialValue: server != nil ? .loading : .ready)
     }
 
     enum EditorMode: String, CaseIterable, Identifiable {
@@ -56,9 +66,8 @@ struct SmartPlaylistEditorView: View {
 
     private var isNew: Bool { playlist == nil && server == nil }
     private var isServer: Bool { server != nil }
-    private var isNewPlaylist: Bool { playlist == nil && server == nil }
     private var loadID: String { server?.id ?? playlist?.id ?? "new" }
-    private static let minEditorWidth: CGFloat = 720
+    private static let minEditorWidth: CGFloat = 760
     private static let maxEditorWidth: CGFloat = 960
     private static let minEditorHeight: CGFloat = 480
     private static let maxEditorHeight: CGFloat = 640
@@ -84,10 +93,25 @@ struct SmartPlaylistEditorView: View {
 
     var body: some View {
         Group {
-            if isLoadingInitialRules {
+            switch initialLoadState {
+            case .loading:
                 ProgressView("Loading rules…".localized)
                     .controlSize(.large)
-            } else {
+            case .failed(let message):
+                ContentUnavailableView {
+                    Label("Connection Failed".localized, systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(verbatim: message)
+                } actions: {
+                    HStack(spacing: 12) {
+                        Button("Cancel".localized, role: .cancel) { dismissModal() }
+                        Button("Retry".localized) {
+                            Task { await load() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            case .ready:
                 VStack(spacing: 0) {
                     header
                     Divider()
@@ -128,13 +152,7 @@ struct SmartPlaylistEditorView: View {
             minHeight: Self.minEditorHeight,
             maxHeight: Self.maxEditorHeight
         )
-        .onInWindowModalAttemptDismiss {
-            if hasUnsavedChanges {
-                confirmingDiscard = true
-            } else {
-                dismissModal()
-            }
-        }
+        .interactiveDismissDisabled(hasUnsavedChanges)
         .task(id: loadID) { await load() }
         .onReceive(model.objectWillChange) {
             hasChanges = true
@@ -155,12 +173,12 @@ struct SmartPlaylistEditorView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Text((isNewPlaylist ? "New Smart Playlist" : "Rule Editor").localized)
+            Text((isNew ? "New Smart Playlist" : "Rule Editor").localized)
                 .font(.headline)
             TextField("Name".localized, text: $name)
                 .textFieldStyle(.roundedBorder)
                 .focused($nameFocused)
-                .frame(minWidth: 320, maxWidth: .infinity)
+                .frame(minWidth: 200, maxWidth: .infinity)
                 .onAppear { nameFocused = true }
             Spacer()
             Picker("Mode".localized, selection: $mode) {
@@ -175,8 +193,8 @@ struct SmartPlaylistEditorView: View {
                 if newMode == .json { serializeToJSON() } else { readFromJSONIfValid() }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
     }
 
     private var options: some View {
@@ -209,10 +227,11 @@ struct SmartPlaylistEditorView: View {
             Text(L10n.format("format.rule.count", ruleCount))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize()
                 .accessibilityValue(L10n.format("format.rule.count", ruleCount))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
     }
 
     private var editorBody: some View {
@@ -229,7 +248,7 @@ struct SmartPlaylistEditorView: View {
         ScrollView([.horizontal, .vertical]) {
             GroupRecursiveView(group: model.root, root: model.root, model: model, depth: 0)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(12)
+                .padding(20)
         }
     }
 
@@ -246,7 +265,7 @@ struct SmartPlaylistEditorView: View {
                     .foregroundStyle(.red)
             }
         }
-        .padding(12)
+        .padding(20)
     }
 
     private var footer: some View {
@@ -264,24 +283,25 @@ struct SmartPlaylistEditorView: View {
                 previewContent
             }
             Spacer()
-            Button("Cancel".localized) {
+            Button("Cancel".localized, role: .cancel) {
                 if hasUnsavedChanges {
                     confirmingDiscard = true
                 } else {
                     dismissModal()
                 }
             }
-            if !isNewPlaylist {
+            .keyboardShortcut(.cancelAction)
+            if !isNew {
                 Button("Save As…".localized) { saveAsPresented = true }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            Button((isNewPlaylist ? "Create" : "Save").localized) { save() }
+            Button((isNew ? "Create" : "Save").localized) { save() }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
     }
 
     var isLoading: Bool {

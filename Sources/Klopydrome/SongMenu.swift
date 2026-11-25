@@ -33,7 +33,7 @@ struct SongActionItems: View {
         }
         return app.downloadingSongIDs.contains(song.id)
     }
-    private var isPlayableOffline: Bool { !app.isOfflineSession || primaryCached }
+    private var isPlayableOffline: Bool { targets.allSatisfy { app.isPlayable($0) } }
 
     var body: some View {
         if let onPlay {

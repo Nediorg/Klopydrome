@@ -35,8 +35,7 @@ struct AddToPlaylistMenu: View {
         guard !targets.isEmpty else { return }
         guard resolvedApp.confirmOfflineAction() else { return }
         resolvedApp.presentInMainWindow {
-            resolvedApp.creatingPlaylistSongs = targets
-            resolvedApp.isCreatingPlaylist = true
+            resolvedApp.openCreatePlaylist(songs: targets)
         }
     }
 

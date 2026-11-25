@@ -100,38 +100,20 @@ struct CreatePlaylistModal: View {
             Divider()
 
             HStack(spacing: 10) {
-                Button("Undo".localized) { dismissSelf() }
-                    .buttonStyle(.plain)
-                    .font(.body.weight(.medium))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 7)
-                    .background(
-                        Capsule()
-                            .fill(Color.primary.opacity(0.1))
-                    )
+                Button("Cancel".localized, role: .cancel) { dismissSelf() }
                     .keyboardShortcut(.cancelAction)
 
                 Spacer()
 
-                Button {
+                Button(isEditing ? "Save".localized : "Create".localized) {
                     create()
-                } label: {
-                    Text(isEditing ? "Save".localized : "Create".localized)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 7)
-                        .background(
-                            Capsule()
-                                .fill(canCreate ? AMColor.accent : AMColor.accent.opacity(0.4))
-                        )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderedProminent)
                 .disabled(!canCreate || creating)
                 .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 10)
+            .padding(.vertical, 12)
         }
         .frame(width: modalWidth)
         .onAppear {

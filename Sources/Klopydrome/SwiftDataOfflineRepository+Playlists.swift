@@ -18,7 +18,7 @@ extension SwiftDataOfflineRepository {
         for playlist in playlists {
             let model = existingByID[playlist.id] ?? OfflinePlaylist(
                 id: playlist.id,
-                name: playlist.name ?? "Untitled"
+                name: playlist.name ?? "Untitled".localized
             )
             updatePlaylistMetadata(model, from: playlist)
             modelContext.insert(model)
@@ -43,7 +43,7 @@ extension SwiftDataOfflineRepository {
         let desc = FetchDescriptor<OfflinePlaylist>(predicate: #Predicate { $0.id == playlistID })
         let playlist = try modelContext.fetch(desc).first ?? OfflinePlaylist(
             id: detail.id,
-            name: detail.name ?? "Untitled"
+            name: detail.name ?? "Untitled".localized
         )
         updatePlaylistDetailMetadata(playlist, from: detail)
 
@@ -170,7 +170,7 @@ extension SwiftDataOfflineRepository {
         }
         return SubsonicSong(
             id: entry.trackID ?? entry.id,
-            title: entry.fallbackTitle ?? "Unknown Track",
+            title: entry.fallbackTitle ?? "Unknown Track".localized,
             album: entry.fallbackAlbum,
             artist: entry.fallbackArtist,
             track: entry.fallbackTrackNumber,

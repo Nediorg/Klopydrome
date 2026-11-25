@@ -224,9 +224,12 @@ private struct ProfileRow: View {
             Button(role: .destructive, action: onDelete) {
                 Image(systemName: "trash")
                     .foregroundStyle(.secondary)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .help("Delete Profile".localized)
+            .accessibilityLabel("Delete Profile".localized)
         }
         .padding(.vertical, 2)
     }

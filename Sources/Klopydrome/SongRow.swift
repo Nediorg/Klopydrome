@@ -25,7 +25,7 @@ struct SongRow: View {
     private var fgSecondary: Color { AMColor.secondaryText }
     private var isCachedLocally: Bool { app.isCached(song) }
     private var isCurrentPlaying: Bool { isCurrent && app.player.isPlaying }
-    private var isPlayableLocally: Bool { !app.isOfflineSession || isCachedLocally }
+    private var isPlayableLocally: Bool { app.isPlayable(song) }
     private var isNarrow: Bool { !showAlbum && !showsArtist }
     private var rowCornerRadius: CGFloat { isNarrow ? 4 : 6 }
 
@@ -107,7 +107,7 @@ struct SongRow: View {
         )
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(song.displayTitle), \(song.artist ?? "")")
-        .accessibilityValue(isCurrentPlaying ? "Playing".localized : "")
+        .accessibilityValue(isCurrentPlaying ? "Now Playing".localized : "")
         .opacity(isPlayableLocally ? 1.0 : 0.45)
         .onHover { inside in
             let next = inside && !ScrollGate.shared.isScrolling
@@ -146,7 +146,7 @@ struct SongRow: View {
                             .foregroundStyle(fgSecondary)
                     }
                 }
-                .frame(width: 22, height: isNarrow ? 20 : nil, alignment: .trailing)
+                .frame(width: 24, height: 24, alignment: .trailing)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     if isCurrent {

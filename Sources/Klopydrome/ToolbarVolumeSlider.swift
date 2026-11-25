@@ -1,8 +1,10 @@
 import AppKit
+import NavidromeClient
 import SwiftUI
 
 struct ToolbarVolumeSlider: View {
     @Binding var value: Float
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private static let trackHeight: CGFloat = 2.0
     private static let thumbDiameter: CGFloat = 12.0
@@ -31,7 +33,7 @@ struct ToolbarVolumeSlider: View {
                 )
 
                 Circle()
-                    .strokeBorder(activeGrayColor, lineWidth: Self.ringStrokeWidth)
+                    .strokeBorder(activeGrayColor, lineWidth: colorSchemeContrast == .increased ? 1.5 : Self.ringStrokeWidth)
                     .frame(width: Self.thumbDiameter, height: Self.thumbDiameter)
                     .position(x: thumbCenterX, y: height / 2)
             }
@@ -67,9 +69,18 @@ struct ToolbarVolumeSlider: View {
                 )
             }
         }
+        .focusable()
+        .onKeyPress(.leftArrow) {
+            value = max(0, value - 0.05)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            value = min(1, value + 0.05)
+            return .handled
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Volume".localized)
-        .accessibilityValue("\(Int(value * 100))%")
+        .accessibilityValue(Double(value).formatted(.percent.precision(.fractionLength(0))))
         .accessibilityAdjustableAction { direction in
             let delta: Float = direction == .increment ? 0.05 : -0.05
             value = min(max(value + delta, 0), 1)
@@ -77,6 +88,9 @@ struct ToolbarVolumeSlider: View {
     }
 
     private var activeGrayColor: Color {
+        if colorSchemeContrast == .increased {
+            return Color(nsColor: .labelColor)
+        }
         if isHovered || isDragging {
             return Color(nsColor: NSColor.secondaryLabelColor.blended(
                 withFraction: 0.25, of: .labelColor

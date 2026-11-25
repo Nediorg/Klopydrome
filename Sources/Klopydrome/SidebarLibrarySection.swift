@@ -62,7 +62,7 @@ struct SidebarLibrarySection: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: section.icon)
-                    .foregroundStyle(isSelected ? Color.white : Color.accentColor)
+                    .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.accentColor))
                     .frame(width: 16, height: 16)
                 Text(text.localized)
             }

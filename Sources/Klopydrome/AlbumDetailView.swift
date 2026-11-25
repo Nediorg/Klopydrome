@@ -72,7 +72,7 @@ struct AlbumDetailView: View {
         .task(id: LoadID(albumID: album.id, offlineSession: app.isOfflineSession)) {
             await load()
         }
-        .inWindowModal(isPresented: $showInfoSheet) {
+        .sheet(isPresented: $showInfoSheet) {
             AlbumInfoSheet(
                 album: album,
                 detail: currentDetail,
@@ -185,9 +185,7 @@ struct AlbumDetailView: View {
     }
 
     private func actionRow(orderedSongs: [SubsonicSong]) -> some View {
-        let hasPlayable = app.isOfflineSession
-            ? orderedSongs.contains(where: { app.isCached($0) })
-            : !orderedSongs.isEmpty
+        let hasPlayable = !app.playableSongs(orderedSongs).isEmpty
         return HStack(spacing: 10) {
             ActionPill(title: "Play".localized, systemImage: "play.fill", filled: true) {
                 app.play(orderedSongs, at: 0, context: .album(album))
@@ -414,7 +412,7 @@ extension AlbumDetailView {
                 .font(.title3.bold())
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(LocalizedStringKey(cleanedNotes))
+                notesText(cleanedNotes)
                     .font(.callout)
                     .foregroundStyle(AMColor.secondaryText)
                     .lineSpacing(3)
@@ -434,6 +432,16 @@ extension AlbumDetailView {
             }
         }
         .padding(.top, 4)
+    }
+
+    private func notesText(_ cleaned: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: cleaned,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return Text(attributed)
+        }
+        return Text(verbatim: cleaned)
     }
 
     private static func cleanNotesText(_ raw: String, lastFmUrl: String?) -> String? {

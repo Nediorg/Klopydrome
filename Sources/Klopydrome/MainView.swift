@@ -44,19 +44,19 @@ struct MainView: View {
         .onReceive(NotificationCenter.default.publisher(for: .miniPlayerDidClose)) { _ in
             isMiniPlayerVisible = false
         }
-        .inWindowModal(isPresented: $app.isCreatingPlaylist) {
+        .sheet(item: $app.playlistModalRequest) { request in
             CreatePlaylistModal(
-                songs: app.creatingPlaylistSongs,
-                existing: app.editingPlaylistTarget,
+                songs: request.songs,
+                existing: request.existing,
                 onSaved: {
-                    app.onPlaylistModalSaved?()
+                    request.onSaved?()
                 },
                 onDismiss: {
-                    app.isCreatingPlaylist = false
+                    app.playlistModalRequest = nil
                 }
             )
         }
-        .inWindowModal(item: $app.editingSmartPlaylist) { target in
+        .sheet(item: $app.editingSmartPlaylist) { target in
             SmartPlaylistEditorView(
                 playlist: target.playlist,
                 server: target.server,
@@ -71,7 +71,7 @@ struct MainView: View {
         .sheet(isPresented: $app.isAddingServer) {
             ServerConnectionSheet()
         }
-        .inWindowModal(item: $app.inspectingSong) { song in
+        .sheet(item: $app.inspectingSong) { song in
             SongInfoSheet(
                 song: song,
                 onDismiss: {
@@ -83,23 +83,6 @@ struct MainView: View {
             CommandPaletteView(onDismiss: {
                 app.isCommandPalettePresented = false
             })
-        }
-        .background {
-            Button("") {
-                if let current = app.player.currentSong {
-                    app.inspectSong(current)
-                }
-            }
-            .keyboardShortcut("i", modifiers: .command)
-            .opacity(0)
-            .allowsHitTesting(false)
-
-            Button("") {
-                app.isCommandPalettePresented.toggle()
-            }
-            .keyboardShortcut("k", modifiers: .command)
-            .opacity(0)
-            .allowsHitTesting(false)
         }
     }
 }
@@ -199,6 +182,7 @@ struct DetailView: View {
 
 struct MinimalScrubber: View {
     @Environment(AppState.self) private var app
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     let isLCDHovered: Bool
     var onHover: ((Bool) -> Void)?
@@ -289,6 +273,17 @@ struct MinimalScrubber: View {
                             }
                         )
                     }
+                    .focusable()
+                    .onKeyPress(.leftArrow) {
+                        guard app.player.trackDuration > 0 else { return .ignored }
+                        app.player.seek(to: max(app.player.currentTime - 10, 0))
+                        return .handled
+                    }
+                    .onKeyPress(.rightArrow) {
+                        guard app.player.trackDuration > 0 else { return .ignored }
+                        app.player.seek(to: min(app.player.currentTime + 10, app.player.trackDuration))
+                        return .handled
+                    }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Playback position".localized)
                     .accessibilityValue(app.player.formattedCurrentTime())
@@ -302,13 +297,14 @@ struct MinimalScrubber: View {
     }
 
     private func content(width: CGFloat) -> some View {
-        ZStack(alignment: .bottomLeading) {
+        let increased = colorSchemeContrast == .increased
+        return ZStack(alignment: .bottomLeading) {
             Rectangle()
-                .fill(Color.primary.opacity(isLCDHovered ? 0.20 : 0.13))
+                .fill(Color.primary.opacity(increased ? 0.30 : (isLCDHovered ? 0.20 : 0.13)))
                 .frame(height: trackHeight)
                 .overlay(alignment: .center) {
                     Rectangle()
-                        .stroke(Color.primary.opacity(0.18), lineWidth: 1)
+                        .stroke(Color.primary.opacity(increased ? 0.45 : 0.18), lineWidth: 1)
                 }
 
             if isLoading {
@@ -316,7 +312,7 @@ struct MinimalScrubber: View {
             }
 
             Rectangle()
-                .fill(Color.secondary.opacity(isLCDHovered ? 0.85 : 0.65))
+                .fill(Color.secondary.opacity(increased ? 0.95 : (isLCDHovered ? 0.85 : 0.65)))
                 .frame(height: trackHeight)
                 .scaleEffect(x: trackProgress, anchor: .leading)
 

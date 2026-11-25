@@ -296,11 +296,12 @@ struct CompactSongRow: View {
                     Image(systemName: isStarred ? "star.fill" : "star")
                         .font(.system(size: 11))
                         .foregroundStyle(isStarred ? AMColor.accent : Color.secondary)
-                        .frame(width: 16, height: 16)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(isStarred ? "Remove from Favorites".localized : "Add to Favorites".localized)
+                .accessibilityLabel(isStarred ? "Remove from Favorites".localized : "Add to Favorites".localized)
                 .opacity(isStarred ? 1 : (hovering ? 1 : 0))
                 .allowsHitTesting(hovering || isStarred)
 
@@ -315,7 +316,7 @@ struct CompactSongRow: View {
                     .transition(.opacity)
                 } else {
                     Color.clear
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                 }
             }
         }

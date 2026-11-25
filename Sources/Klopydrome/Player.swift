@@ -105,6 +105,7 @@ final class Player {
     var onTrackRequest: ((SubsonicSong) -> Void)?
     var onTrackPromoted: ((SubsonicSong) -> Void)?
     @ObservationIgnored var onDiscordPresenceUpdate: (() -> Void)?
+    @ObservationIgnored var onArtworkLoaded: ((String, NSImage) -> Void)?
     var onTrackEnded: (() -> Void)?
     var onTrackCrossfaded: ((SubsonicSong) -> Void)?
     var onNextTrackPreloadRequest: ((SubsonicSong) -> URL?)?
@@ -247,15 +248,6 @@ final class Player {
         currentIndex = min(max(index, 0), songs.count - 1)
         if shouldShuffle { setShuffleEnabled(true) }
         startCurrent(autoPlay: autoPlay, recordHistory: recordHistory)
-    }
-
-    func play(
-        _ songs: [SubsonicSong],
-        startAt index: Int = 0,
-        recordHistory: Bool = true,
-        context: PlaybackContext? = nil
-    ) {
-        setQueue(songs, startAt: index, autoPlay: true, recordHistory: recordHistory, context: context)
     }
 
     func jump(to index: Int) {

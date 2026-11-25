@@ -103,7 +103,7 @@ struct ArtistInfoSheet: View {
     private var heroProfile: some View {
         HStack(spacing: 16) {
             CircularArtistArt(name: artistName, imageURL: detail.artistImageUrl ?? artist.artistImageUrl, size: 64)
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+                .overlay(Circle().strokeBorder(AMColor.divider, lineWidth: 1))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(artistName)
@@ -185,7 +185,7 @@ struct ArtistInfoSheet: View {
                 .font(.subheadline.bold())
                 .foregroundStyle(.secondary)
 
-            Text(cleanBiography(bio))
+            biographyText(bio)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
@@ -213,8 +213,15 @@ struct ArtistInfoSheet: View {
         return text
     }
 
-    private func cleanBiography(_ raw: String) -> LocalizedStringKey {
-        LocalizedStringKey(Self.cleanBiographyText(raw, lastFmUrl: artistInfo?.lastFmUrl))
+    private func biographyText(_ raw: String) -> Text {
+        let cleaned = Self.cleanBiographyText(raw, lastFmUrl: artistInfo?.lastFmUrl)
+        if let attributed = try? AttributedString(
+            markdown: cleaned,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return Text(attributed)
+        }
+        return Text(verbatim: cleaned)
     }
 
     private var linksSection: some View {

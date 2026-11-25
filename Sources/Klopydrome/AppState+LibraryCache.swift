@@ -141,20 +141,9 @@ extension AppState {
         }
         library.homeShelves = mergedShelves
         library.homeShelfErrors = mergedErrors
-        if let favoritesArtists {
-            library.favoritesArtists = favoritesArtists
-        }
-        if let favoritesAlbums {
-            library.favoritesAlbums = favoritesAlbums
-        }
-        if let favoritesSongs {
-            library.favoritesSongs = favoritesSongs
-        }
         if succeededCount > 0 || !mergedShelves.values.allSatisfy(\.isEmpty) {
             library.homeShelvesLoaded = true
         }
-        if favoritesArtists != nil || favoritesAlbums != nil || favoritesSongs != nil {
-            library.favoritesLoaded = true
-        }
+        replaceFavorites(artists: favoritesArtists, albums: favoritesAlbums, songs: favoritesSongs)
     }
 }

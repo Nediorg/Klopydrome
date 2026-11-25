@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import NavidromeClient
 
 struct AppCommandMenus: Commands {
     let app: AppState
@@ -26,8 +27,6 @@ struct AppCommandMenus: Commands {
         controlsMenu
         serversMenu
         viewMenu
-        CommandGroup(replacing: .windowArrangement) {}
-        CommandGroup(replacing: .windowList) {}
     }
 
     @CommandsBuilder
@@ -76,7 +75,7 @@ struct AppCommandMenus: Commands {
             .keyboardShortcut(.rightArrow, modifiers: .command)
             .disabled(!app.player.hasQueue)
 
-            Button("Previous track".localized) {
+            Button("Previous Track".localized) {
                 app.player.previous()
             }
             .keyboardShortcut(.leftArrow, modifiers: .command)
@@ -177,9 +176,17 @@ struct AppCommandMenus: Commands {
     private var viewMenu: some Commands {
         CommandGroup(after: .toolbar) {
             Button("Quick Switcher…".localized) {
-                app.isCommandPalettePresented = true
+                app.isCommandPalettePresented.toggle()
             }
             .keyboardShortcut("k", modifiers: .command)
+
+            Button("Get Info…".localized) {
+                if let current = app.player.currentSong {
+                    app.inspectSong(current)
+                }
+            }
+            .keyboardShortcut("i", modifiers: .command)
+            .disabled(app.player.currentSong == nil)
 
             Divider()
 
@@ -226,10 +233,7 @@ struct AppCommandMenus: Commands {
         shortcut: KeyEquivalent
     ) -> some View {
         Button(title.localized) {
-            app.nav.selected = section
-            app.nav.history.removeAll()
-            app.nav.forwardHistory.removeAll()
-            app.nav.navVersion += 1
+            app.selectSection(section)
         }
         .keyboardShortcut(shortcut, modifiers: .command)
     }
@@ -308,8 +312,11 @@ extension AppCommandMenus {
             )
             credits.append(link)
         }
+        let appName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? "Klopydrome"
         NSApplication.shared.orderFrontStandardAboutPanel(options: [
-            .applicationName: "Klopydrome",
+            .applicationName: appName,
             .applicationVersion: version,
             .version: build,
             .credits: credits
@@ -318,15 +325,18 @@ extension AppCommandMenus {
 
     @ViewBuilder
     var developerMenuSection: some View {
-        Menu("Developer Tools") {
-            Button("Simulate Error on Current Playlist") {
+        Menu("Developer Tools".localized) {
+            Button("Simulate Error on Current Playlist".localized) {
                 let current = app.nav.history.last ?? app.nav.selectedPlaylist.map { .playlist($0) }
                 if case .playlist(let summary) = current {
-                    app.simulatePlaylistLoadError(for: summary.id, message: "The request timed out (Simulated).")
+                    app.simulatePlaylistLoadError(
+                        for: summary.id,
+                        message: "The request timed out (Simulated).".localized
+                    )
                 }
             }
 
-            Button("Force Reload Current View") {
+            Button("Force Reload Current View".localized) {
                 let current = app.nav.history.last ?? app.nav.selectedPlaylist.map { .playlist($0) }
                 if case .playlist(let summary) = current {
                     app.loadPlaylistIfNeeded(summary, forceReload: true)
@@ -335,17 +345,17 @@ extension AppCommandMenus {
 
             Divider()
 
-            Button("Clear All Playlist Load States") {
+            Button("Clear All Playlist Load States".localized) {
                 app.cancelPlaylistLoads()
             }
 
-            Button("Clear Image & Metadata In-Memory Cache") {
+            Button("Clear Image & Metadata In-Memory Cache".localized) {
                 CoverArtStore.shared.clearMemoryCache()
             }
 
             Divider()
 
-            Button("Drop Active Server Connection") {
+            Button("Drop Active Server Connection".localized) {
                 app.disconnect()
             }
         }

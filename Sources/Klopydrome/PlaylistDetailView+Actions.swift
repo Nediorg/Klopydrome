@@ -110,15 +110,26 @@ extension PlaylistDetailView {
     }
 
     func computeFeaturedArtists() -> [PlaylistFeaturedArtist] {
+        Self.featuredArtists(from: rows, library: app.library)
+    }
+
+    static func featuredArtists(
+        from songs: [SubsonicSong],
+        library: LibraryCache
+    ) -> [PlaylistFeaturedArtist] {
         var counts: [String: (id: String, name: String, coverArt: String?, count: Int)] = [:]
-        for song in rows {
-            guard let rawName = song.artist?.trimmingCharacters(in: .whitespacesAndNewlines), !rawName.isEmpty else { continue }
-            let key = rawName.lowercased()
-            let artistID = song.artistId ?? key
-            if let existing = counts[key] {
-                counts[key] = (existing.id, existing.name, existing.coverArt ?? song.coverArt, existing.count + 1)
-            } else {
-                counts[key] = (artistID, rawName, song.coverArt, 1)
+        for song in songs {
+            let collaborators = SongCollaborators.parse(from: song, library: library)
+            for artist in collaborators {
+                let name = artist.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                let key = name.lowercased()
+                let cover = artist.coverArt ?? song.coverArt
+                if let existing = counts[key] {
+                    counts[key] = (existing.id, existing.name, existing.coverArt ?? cover, existing.count + 1)
+                } else {
+                    counts[key] = (artist.id, name, cover, 1)
+                }
             }
         }
         let list = counts.values.map {

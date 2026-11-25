@@ -97,8 +97,7 @@ enum SongActionMenuBuilder {
         ) {
             guard app.confirmOfflineAction() else { return }
             app.presentInMainWindow {
-                app.creatingPlaylistSongs = targets
-                app.isCreatingPlaylist = true
+                app.openCreatePlaylist(songs: targets)
             }
         })
 
@@ -394,8 +393,7 @@ func buildSongActionMenu(
     menu.autoenablesItems = false
 
     let targets = selection.isEmpty ? [song] : selection
-    let primaryCached = targets.count > 1 ? targets.allSatisfy { app.isCached($0) } : app.isCached(song)
-    let isPlayableOffline = !app.isOfflineSession || primaryCached
+    let isPlayableOffline = targets.allSatisfy { app.isPlayable($0) }
 
     SongActionMenuBuilder.addExtraActions(to: menu, extraActions: extraActions)
 

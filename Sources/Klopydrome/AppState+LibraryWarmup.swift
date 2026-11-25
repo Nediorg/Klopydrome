@@ -125,15 +125,12 @@ extension AppState {
                 library.homeShelves = Dictionary(uniqueKeysWithValues: mapped)
             }
         }
-        if let items = await favArtists, library.favoritesArtists.isEmpty {
-            library.favoritesArtists = items
-        }
-        if let items = await favAlbums, library.favoritesAlbums.isEmpty {
-            library.favoritesAlbums = items
-        }
-        if let items = await favSongs, library.favoritesSongs.isEmpty {
-            library.favoritesSongs = items
-        }
+        replaceFavorites(
+            artists: library.favoritesArtists.isEmpty ? await favArtists : nil,
+            albums: library.favoritesAlbums.isEmpty ? await favAlbums : nil,
+            songs: library.favoritesSongs.isEmpty ? await favSongs : nil,
+            markLoaded: false
+        )
     }
 
     func persistPlaylistsToDisk() async {

@@ -3,7 +3,6 @@ import UniformTypeIdentifiers
 
 struct QueryDrag: Codable, Transferable, Hashable {
     let nodeID: UUID
-    var isGroup: Bool
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: .data)
     }

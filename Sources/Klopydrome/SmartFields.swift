@@ -129,7 +129,6 @@ enum QueryField: String, CaseIterable, Identifiable, Hashable {
 
     var isNumeric: Bool { style == .number }
     var isBoolean: Bool { style == .boolean }
-    var isDate: Bool { style == .date }
 
     var label: String {
         switch self {

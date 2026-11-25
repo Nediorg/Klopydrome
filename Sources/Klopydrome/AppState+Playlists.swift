@@ -2,22 +2,13 @@ import Foundation
 import NavidromeClient
 
 extension AppState {
-    private func isOfflineFallbackError(_ error: Error) -> Bool {
-        if let subsonic = error as? SubsonicError, subsonic == .offline { return true }
-        switch TransportErrorClassifier.classify(error) {
-        case .noNetwork, .serverUnreachable, .serverError:
-            return true
-        case .authFailure, .clientError, .cancelled:
-            return false
-        }
+    func isPlaylistReadOnly(id playlistID: String) -> Bool {
+        guard let target = library.playlists.first(where: { $0.id == playlistID }) else { return false }
+        return target.isSmart || (target.isReadonly ?? false)
     }
 
     func addToPlaylist(_ songs: [SubsonicSong], playlistID: String) async {
-        guard confirmOfflineAction() else { return }
-        if let target = library.playlists.first(where: { $0.id == playlistID }),
-           target.isSmart || (target.isReadonly ?? false) {
-            return
-        }
+        guard confirmOfflineAction(), !isPlaylistReadOnly(id: playlistID) else { return }
         if let client, allowsNetworkRequests {
             do {
                 try await client.updatePlaylist(id: playlistID, addSongIds: songs.map(\.id))
@@ -28,7 +19,7 @@ extension AppState {
                 if let updated = library.playlists.first(where: { $0.id == playlistID }), isCurrent {
                     await reloadPlaylist(updated)
                 }
-            } catch where isOfflineFallbackError(error) {
+            } catch where isTransientTransportError(error) {
                 await applyOfflineAddToPlaylist(songs: songs, playlistID: playlistID)
             } catch {
                 return
@@ -109,7 +100,7 @@ extension AppState {
                 }
                 await refreshPlaylists()
                 return created
-            } catch where isOfflineFallbackError(error) {
+            } catch where isTransientTransportError(error) {
                 await applyOfflineCreatePlaylist(name: name, songs: songs, comment: comment, isPublic: isPublic)
                 return nil
             } catch {
@@ -201,11 +192,7 @@ extension AppState {
     }
 
     func removeSongsFromPlaylist(playlistID: String, at indices: [Int]) async {
-        guard confirmOfflineAction() else { return }
-        if let target = library.playlists.first(where: { $0.id == playlistID }),
-           target.isSmart || (target.isReadonly ?? false) {
-            return
-        }
+        guard confirmOfflineAction(), !isPlaylistReadOnly(id: playlistID) else { return }
         guard !indices.isEmpty else { return }
         guard let removedPairs = await applyOptimisticPlaylistRemoval(
             playlistID: playlistID,
@@ -223,7 +210,7 @@ extension AppState {
             if let serverSummary = library.playlists.first(where: { $0.id == playlistID }) {
                 await applyServerPlaylistRemoval(playlistID: playlistID, serverSummary: serverSummary)
             }
-        } catch where isOfflineFallbackError(error) {
+        } catch where isTransientTransportError(error) {
             queueOfflineRemoveFromPlaylist(playlistID: playlistID, indices: indices)
         } catch {
             await rollbackPlaylistRemoval(playlistID: playlistID, removedPairs: removedPairs, error: error)
@@ -297,13 +284,15 @@ extension AppState {
         for pair in removedPairs {
             remainingCounts[pair.song.id, default: 0] += 1
         }
+        var indices = IndexSet()
         for qIdx in player.queue.indices.reversed() {
             let songID = player.queue[qIdx].id
             if let count = remainingCounts[songID], count > 0 {
                 remainingCounts[songID] = count - 1
-                player.remove(at: qIdx)
+                indices.insert(qIdx)
             }
         }
+        removeFromQueue(at: indices)
     }
 
     private func applyServerPlaylistRemoval(playlistID: String, serverSummary: PlaylistSummary) async {
@@ -366,7 +355,7 @@ extension AppState {
             try? await offlineRepository?.savePlaylistDetail(rolledBackDetail)
             syncPlaylistSummaryWithDetail(rolledBackDetail)
         }
-        rollbackState.error = error.localizedDescription
+        rollbackState.phase = .failed(error.localizedDescription)
         playlistLoadStates[playlistID] = rollbackState
     }
 
@@ -486,35 +475,5 @@ extension AppState {
         try? await offlineRepository?.removePlaylist(id: playlist.id)
         invalidatePlaylistDetail(for: playlist.id)
         await refreshPlaylists()
-    }
-
-    func movePlaylistTrack(playlistId: String, fromIndex: Int, toIndex: Int) async throws {
-        guard confirmOfflineAction() else { throw SubsonicError.offline }
-        guard let navidrome, allowsNetworkRequests else { throw SubsonicError.offline }
-        let epoch = sessionEpoch
-        try await navidrome.movePlaylistTrack(playlistId: playlistId, fromIndex: fromIndex, toIndex: toIndex)
-        guard sessionEpoch == epoch else { return }
-        if var state = playlistLoadStates[playlistId], let oldDetail = state.detail {
-            let updatedDetail = PlaylistDetail(
-                id: oldDetail.id,
-                name: oldDetail.name,
-                comment: oldDetail.comment,
-                owner: oldDetail.owner,
-                coverArt: oldDetail.coverArt,
-                songCount: state.songs.count,
-                duration: oldDetail.duration,
-                created: oldDetail.created,
-                changed: oldDetail.changed,
-                isPublic: oldDetail.isPublic,
-                isReadonly: oldDetail.isReadonly,
-                validUntil: oldDetail.validUntil,
-                entry: state.songs
-            )
-            state.detail = updatedDetail
-            playlistLoadStates[playlistId] = state
-            cachePlaylistDetail(updatedDetail)
-            await persistPlaylistDetailToDisk(updatedDetail)
-            try? await offlineRepository?.savePlaylistDetail(updatedDetail)
-        }
     }
 }

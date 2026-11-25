@@ -157,7 +157,7 @@ struct LyricsView: View {
                             Image(systemName: "arrow.down.to.line")
                                 .font(.system(size: 11, weight: .semibold))
                             Text("To Current Line".localized)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(AMFont.miniTitle)
                         }
                         .foregroundStyle(AMColor.primaryText)
                         .padding(.horizontal, 14)

@@ -57,8 +57,7 @@ struct PlaylistsView: View {
                     } actions: {
                         Button("Create Playlist".localized) {
                             guard app.confirmOfflineAction() else { return }
-                            app.creatingPlaylistSongs = []
-                            app.isCreatingPlaylist = true
+                            app.openCreatePlaylist()
                         }
                     }
                     .emptyStatePinnedToTop()

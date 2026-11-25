@@ -10,31 +10,85 @@ enum AMColor {
     static let trackFill = adaptive(light: 0xD1D1D6, dark: 0x4A4A4C)
     static let divider = adaptive(light: 0xE2E2E6, dark: 0x38383A, alpha: 0.4)
     static let accent = Color.accentColor
-    static let secondaryNSColor = adaptiveNSColor(light: 0x6C6C70, dark: 0x98989D)
+    static let secondaryNSColor = adaptiveNSColor(
+        light: 0x6C6C70,
+        dark: 0x98989D,
+        highContrastLight: 0x48484A,
+        highContrastDark: 0xC7C7CC
+    )
     static let secondaryText = Color(nsColor: secondaryNSColor)
-    static let tertiaryText = adaptive(light: 0x8E8E93, dark: 0x6E6E73)
+    static let tertiaryText = adaptive(
+        light: 0x6E6E73,
+        dark: 0x8E8E93,
+        highContrastLight: 0x48484A,
+        highContrastDark: 0xAEAEB2
+    )
     static let primaryText = adaptive(light: 0x1C1C1E, dark: 0xF5F5F7)
     static let surfaceTertiaryHover = adaptive(light: 0xD1D1D6, dark: 0x48484A)
-    static let storeAccent = Color(red: 175/255, green: 82/255, blue: 222/255)
+    static let storeAccent = adaptive(
+        light: 0x8944AB,
+        dark: 0xBF5AF2,
+        highContrastLight: 0x6E2C91,
+        highContrastDark: 0xDA8FFF
+    )
     static let sidebarBackground = adaptive(light: 0xF5F5F7, dark: 0x202022)
     static let promo = adaptive(light: 0xE0364E, dark: 0xE8364E)
     static let playerBar = adaptive(light: 0xEFEFF1, dark: 0x161618)
     static let inspector = AMColor.playerBar
 
-    private static func adaptiveNSColor(light: UInt32, dark: UInt32) -> NSColor {
+    private static func adaptiveNSColor(
+        light: UInt32,
+        dark: UInt32,
+        highContrastLight: UInt32? = nil,
+        highContrastDark: UInt32? = nil
+    ) -> NSColor {
         NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return isDark ? NSColor(rgb: dark) : NSColor(rgb: light)
+            let match = appearance.bestMatch(from: [
+                .accessibilityHighContrastDarkAqua,
+                .accessibilityHighContrastAqua,
+                .darkAqua,
+                .aqua
+            ])
+            switch match {
+            case .accessibilityHighContrastDarkAqua:
+                return NSColor(rgb: highContrastDark ?? dark)
+            case .accessibilityHighContrastAqua:
+                return NSColor(rgb: highContrastLight ?? light)
+            case .darkAqua:
+                return NSColor(rgb: dark)
+            default:
+                return NSColor(rgb: light)
+            }
         }
     }
 
-    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
-        Color(nsColor: adaptiveNSColor(light: light, dark: dark))
+    private static func adaptive(
+        light: UInt32,
+        dark: UInt32,
+        highContrastLight: UInt32? = nil,
+        highContrastDark: UInt32? = nil
+    ) -> Color {
+        Color(nsColor: adaptiveNSColor(
+            light: light,
+            dark: dark,
+            highContrastLight: highContrastLight,
+            highContrastDark: highContrastDark
+        ))
     }
+
     private static func adaptive(light: UInt32, dark: UInt32, alpha: CGFloat) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return (isDark ? NSColor(rgb: dark) : NSColor(rgb: light)).withAlphaComponent(alpha)
+            let match = appearance.bestMatch(from: [
+                .accessibilityHighContrastDarkAqua,
+                .accessibilityHighContrastAqua,
+                .darkAqua,
+                .aqua
+            ])
+            let isDark = match == .darkAqua || match == .accessibilityHighContrastDarkAqua
+            let isHighContrast = match == .accessibilityHighContrastDarkAqua
+                || match == .accessibilityHighContrastAqua
+            let effectiveAlpha = isHighContrast ? min(1.0, alpha * 1.6) : alpha
+            return (isDark ? NSColor(rgb: dark) : NSColor(rgb: light)).withAlphaComponent(effectiveAlpha)
         })
     }
 }

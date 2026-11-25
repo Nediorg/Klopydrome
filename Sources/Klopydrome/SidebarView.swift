@@ -163,19 +163,12 @@ struct SidebarView: View {
     }
 
     private func select(_ newValue: Selection) {
-        applySelection(newValue)
-        app.nav.history.removeAll()
-        app.nav.navVersion += 1
-    }
-
-    private func applySelection(_ newValue: Selection?) {
-        if case .section(let section)? = newValue {
-            app.nav.selectedPlaylist = nil
-            app.nav.selected = section
-        } else if case .playlistID(let id)? = newValue {
+        switch newValue {
+        case .section(let section):
+            app.selectSection(section)
+        case .playlistID(let id):
             guard let playlist = playlists.first(where: { $0.id == id }) else { return }
-            app.nav.selected = .playlists
-            app.nav.selectedPlaylist = playlist
+            app.selectPlaylist(playlist)
         }
     }
 
@@ -238,10 +231,7 @@ struct SidebarView: View {
     private func submitSearch() {
         let query = app.nav.searchQuery.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return }
-        app.nav.selected = .search
-        app.nav.selectedPlaylist = nil
-        app.nav.history.removeAll()
-        app.nav.navVersion += 1
+        app.selectSection(.search)
     }
 
     private func sidebarRow(_ text: String, _ section: NavigationState.Section) -> some View {
@@ -251,7 +241,7 @@ struct SidebarView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: icon(for: section))
-                    .foregroundStyle(isSelected ? Color.white : Color.accentColor)
+                    .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.accentColor))
                     .frame(width: 16, height: 16)
                 Text(text.localized)
             }
@@ -265,7 +255,7 @@ struct SidebarView: View {
     private func playlistRow(_ text: String, icon: String, isSelected: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: icon)
-                .foregroundStyle(isSelected ? .white : .secondary)
+                .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .frame(width: 16, height: 16)
             Text(text.localized)
         }

@@ -3,7 +3,7 @@ import SwiftUI
 
 struct FadeTruncatedLabel: View {
     let text: String
-    var font: Font = .system(size: 12)
+    var font: Font = AMFont.miniSubtitle
     var color: Color = .primary
     var isHovered: Bool = false
     var lane: PlayerLCDMetrics.HorizontalLane = .init(minLeading: 8, minTrailing: 24)

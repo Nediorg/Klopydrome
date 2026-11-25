@@ -9,6 +9,7 @@ struct SearchResultsView: View {
     @State private var albums: [SubsonicAlbum] = []
     @State private var songs: [SubsonicSong] = []
     @State private var loading = true
+    @State private var searchError: String?
 
     private var matchingPlaylists: [PlaylistSummary] {
         guard !query.isEmpty else { return [] }
@@ -32,6 +33,18 @@ struct SearchResultsView: View {
                     systemImage: "magnifyingglass",
                     description: Text("Enter a search to find artists, albums, and songs.".localized)
                 )
+                .emptyStatePinnedToTop()
+            } else if let searchError, allEmpty {
+                ContentUnavailableView {
+                    Label("Connection Failed".localized, systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(searchError)
+                } actions: {
+                    Button("Retry".localized) {
+                        Task { await load() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
                 .emptyStatePinnedToTop()
             } else if allEmpty {
                 ContentUnavailableView(
@@ -247,6 +260,7 @@ extension SearchResultsView {
 
     private func load() async {
         loading = true
+        searchError = nil
         defer {
             if !Task.isCancelled { loading = false }
         }
@@ -277,10 +291,20 @@ extension SearchResultsView {
         }
 
         guard let client = app.client, !query.isEmpty else { return }
-        let result = try? await client.search3(query: query)
-        guard !Task.isCancelled else { return }
-        artists = result?.artists ?? []
-        albums  = result?.albums  ?? []
-        songs   = result?.songs   ?? []
+        do {
+            let result = try await client.search3(query: query)
+            guard !Task.isCancelled else { return }
+            artists = result.artists
+            albums  = result.albums
+            songs   = result.songs
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            artists = []
+            albums  = []
+            songs   = []
+            searchError = error.localizedDescription
+        }
     }
 }

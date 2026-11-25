@@ -147,22 +147,7 @@ extension AppState {
     }
 
     private func cancelActiveSessionTasks() {
-        stopReconnectLoop()
-        warmupTask?.cancel()
-        warmupTask = nil
-        cancelAutomaticPlaybackCache()
-        cancelPlaylistLoads()
-        currentCacheTask?.cancel()
-        currentCacheTask = nil
-        lyricsTask?.cancel()
-        lyricsTask = nil
-        scrobbleTask?.cancel()
-        scrobbleTask = nil
-        queueSaveTask?.cancel()
-        queueSaveTask = nil
-        queueRestoreTask?.cancel()
-        queueRestoreTask = nil
-        stopScanStatusPolling()
+        suspendSessionTasks(stopReconnect: true, cancelPlaybackSupport: true)
 
         for token in downloadCancellationTokens.values {
             token.withLock { $0 = true }

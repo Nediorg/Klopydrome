@@ -109,11 +109,8 @@ extension AppState {
 
     @discardableResult
     func queueOfflineAddToPlaylist(playlistID: String, songIDs: [String]) -> Task<Void, Never>? {
-        if let target = library.playlists.first(where: { $0.id == playlistID }),
-           target.isSmart || (target.isReadonly ?? false) {
-            return nil
-        }
-        guard let store = ensureOfflineMutationStore() else { return nil }
+        guard !isPlaylistReadOnly(id: playlistID),
+              let store = ensureOfflineMutationStore() else { return nil }
         return Task {
             await store.recordPlaylistAdd(playlistID: playlistID, songIDs: songIDs)
         }
@@ -135,11 +132,8 @@ extension AppState {
 
     @discardableResult
     func queueOfflineRemoveFromPlaylist(playlistID: String, indices: [Int]) -> Task<Void, Never>? {
-        if let target = library.playlists.first(where: { $0.id == playlistID }),
-           target.isSmart || (target.isReadonly ?? false) {
-            return nil
-        }
-        guard let store = ensureOfflineMutationStore() else { return nil }
+        guard !isPlaylistReadOnly(id: playlistID),
+              let store = ensureOfflineMutationStore() else { return nil }
         return Task {
             await store.recordPlaylistRemove(playlistID: playlistID, indices: indices)
         }
@@ -281,11 +275,11 @@ extension AppState {
         }
     }
 
-    private func discardPendingMutations(
-        store: OfflineMutationStore,
+    func discardPendingMutations(
+        store: OfflineMutationStore?,
         mutations: OfflineMutations
     ) async {
-        await store.clear()
+        await store?.clear()
         withMutation(keyPath: \.starOverrides) { starOverrides.removeAll() }
         withMutation(keyPath: \.ratingOverrides) { ratingOverrides.removeAll() }
         for (id, star) in mutations.stars where star.kind == .playlist {
@@ -377,9 +371,7 @@ extension AppState {
     }
 
     private func shouldDropFailedPlaylistAction(error: Error, action: QueuedPlaylistAction) -> Bool {
-        if let playlistID = action.playlistID,
-           let target = library.playlists.first(where: { $0.id == playlistID }),
-           target.isSmart || (target.isReadonly ?? false) {
+        if let playlistID = action.playlistID, isPlaylistReadOnly(id: playlistID) {
             return true
         }
         if let subError = error as? SubsonicError {

@@ -1,4 +1,5 @@
 import AppKit
+import NavidromeClient
 import SwiftUI
 
 struct InWindowModalCardModifier: ViewModifier {
@@ -84,6 +85,7 @@ struct InWindowModalOverlay<Content: View>: View {
 
                 content()
                     .inWindowModalCardStyle()
+                    .accessibilityAddTraits(.isModal)
                     .padding(.top, topPadding)
                     .onPreferenceChange(InWindowModalAttemptDismissKey.self) { action in
                         interceptDismiss = action
@@ -91,7 +93,7 @@ struct InWindowModalOverlay<Content: View>: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
         }
-        .animation(.snappy(duration: 0.2), value: isPresented)
+        .animation(Motion.spring(.snappy(duration: 0.2)), value: isPresented)
         .allowsHitTesting(isPresented)
         .onKeyPress(.escape) {
             guard isPresented else { return .ignored }
@@ -119,7 +121,7 @@ struct InWindowModalOverlay<Content: View>: View {
     }
 
     private func dismiss() {
-        withAnimation(.snappy(duration: 0.2)) {
+        withAnimation(Motion.spring(.snappy(duration: 0.2))) {
             isPresented = false
         }
     }

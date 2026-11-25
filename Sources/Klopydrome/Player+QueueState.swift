@@ -20,30 +20,64 @@ extension Player {
 
     var hasQueue: Bool { !queue.isEmpty }
 
+    func insert(_ songs: [SubsonicSong], at index: Int) {
+        guard !songs.isEmpty else { return }
+        let clampedIndex = min(max(index, 0), queue.count)
+        queue.insert(contentsOf: songs, at: clampedIndex)
+        if clampedIndex <= currentIndex {
+            currentIndex += songs.count
+        }
+        syncPreloadedNextWithQueue()
+    }
+
     func remove(at index: Int) {
-        guard queue.indices.contains(index) else { return }
-        if queue.count <= 1 {
+        removeBatch(at: IndexSet(integer: index))
+    }
+
+    func removeBatch(at indices: IndexSet) {
+        let valid = indices.filter { queue.indices.contains($0) }
+        guard !valid.isEmpty else { return }
+        if valid.count >= queue.count {
             setQueue([])
             return
         }
-        if index == currentIndex {
-            let nextIndex = (currentIndex + 1 < queue.count) ? currentIndex + 1 : 0
-            let nextSong = queue[nextIndex]
-            queue.remove(at: index)
-            if let newIndex = queue.firstIndex(where: { $0.id == nextSong.id }) {
+        let removingCurrent = valid.contains(currentIndex)
+        let preferredSuccessorID: String? = removingCurrent
+            ? queue.indices.dropFirst(currentIndex + 1).first(where: { !valid.contains($0) }).map { queue[$0].id }
+            : nil
+        let removedBeforeCurrent = valid.filter { $0 < currentIndex }.count
+
+        for idx in valid.sorted(by: >) {
+            queue.remove(at: idx)
+        }
+
+        if removingCurrent {
+            if let preferredSuccessorID,
+               let newIndex = queue.firstIndex(where: { $0.id == preferredSuccessorID }) {
                 currentIndex = newIndex
-                startCurrent()
             } else {
-                currentIndex = min(index, queue.count - 1)
-                startCurrent()
+                currentIndex = min(max(0, currentIndex - removedBeforeCurrent), queue.count - 1)
             }
+            startCurrent()
         } else {
-            queue.remove(at: index)
-            if index < currentIndex {
-                currentIndex = max(0, currentIndex - 1)
-            }
+            currentIndex = max(0, currentIndex - removedBeforeCurrent)
             syncPreloadedNextWithQueue()
         }
+    }
+
+    func reportFailure(_ message: String) {
+        guard !hasReportedFailure else { return }
+        hasReportedFailure = true
+        lastError = message
+        isPlaying = false
+        isLoading = false
+        isBuffering = false
+        updateNowPlayingInfo()
+    }
+
+    func clearError() {
+        lastError = nil
+        hasReportedFailure = false
     }
 
     func move(fromOffsets offsets: IndexSet, toOffset destination: Int) {

@@ -23,13 +23,11 @@ extension Player {
         nowPlayingArtworkTask?.cancel()
         guard let coverArt = song.coverArt, !coverArt.isEmpty else { return }
         let songID = song.id
-        let shouldPrewarmBlur = MiniPlayerPanelController.shared.isPanelActive
-        let side = MiniPlayerPanelController.shared.userCompactSide
         nowPlayingArtworkTask = Task { [weak self] in
             guard let self else { return }
             let loaded = await CoverArtStore.shared.image(coverArt: coverArt, size: 600)
-            if shouldPrewarmBlur, let image = loaded.image {
-                MiniPlayerVariableBlurCache.shared.prewarmBlur(coverArt: coverArt, source: image, size: side)
+            if let image = loaded.image {
+                self.onArtworkLoaded?(coverArt, image)
             }
             guard !Task.isCancelled,
                   self.displaySong?.id == songID,

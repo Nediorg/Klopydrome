@@ -1,3 +1,4 @@
+import NavidromeClient
 import SwiftUI
 
 struct SkeletonSongRow: View {
@@ -87,7 +88,7 @@ struct SkeletonCard: View {
                     .fill(forMask ? Color.black : Color.primary.opacity(0.08))
                     .frame(width: size, height: size)
             } else {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(forMask ? Color.black : Color.primary.opacity(0.08))
                     .frame(width: size, height: size)
             }

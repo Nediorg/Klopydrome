@@ -243,7 +243,7 @@ final class PlaylistCacheTests: XCTestCase {
     func testCancelPlaylistTaskResetsIsSyncing() {
         let app = AppState()
         var state = PlaylistLoadState(summary: summary())
-        state.isSyncing = true
+        state.phase = .syncing
         app.playlistLoadStates["playlist"] = state
 
         app.cancelPlaylistTask(for: "playlist")
@@ -255,7 +255,7 @@ final class PlaylistCacheTests: XCTestCase {
         let app = AppState()
         let playlist = summary()
         var state = PlaylistLoadState(summary: playlist)
-        state.isComplete = true
+        state.phase = .complete
         app.playlistLoadStates[playlist.id] = state
 
         let notificationCount = OSAllocatedUnfairLock(initialState: 0)

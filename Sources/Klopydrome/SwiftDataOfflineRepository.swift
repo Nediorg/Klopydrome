@@ -36,7 +36,7 @@ public actor SwiftDataOfflineRepository: OfflineRepository {
         let descriptor = FetchDescriptor<OfflineAlbum>(predicate: #Predicate { $0.id == albumID })
         let album = try modelContext.fetch(descriptor).first ?? OfflineAlbum(
             id: detail.id,
-            title: detail.name ?? "Untitled"
+            title: detail.name ?? "Untitled".localized
         )
         updateAlbumMetadata(album, from: detail)
 
@@ -148,7 +148,7 @@ extension SwiftDataOfflineRepository {
         let songID = song.id
         let descriptor = FetchDescriptor<OfflineTrack>(predicate: #Predicate { $0.id == songID })
         let existing = try modelContext.fetch(descriptor).first
-        let track = existing ?? OfflineTrack(id: song.id, title: song.title ?? "Untitled")
+        let track = existing ?? OfflineTrack(id: song.id, title: song.title ?? "Untitled".localized)
         updateTrackMetadata(track, from: song)
         if isExplicitDownload {
             track.isDownloaded = true
@@ -170,7 +170,7 @@ extension SwiftDataOfflineRepository {
         if let existing = try modelContext.fetch(descriptor).first {
             return existing
         }
-        let album = OfflineAlbum(id: id, title: song.album ?? "Unknown Album")
+        let album = OfflineAlbum(id: id, title: song.album ?? "Unknown Album".localized)
         album.artistName = song.albumArtist ?? song.artist
         album.artistID = song.artistId
         album.coverArt = song.coverArt
@@ -193,7 +193,7 @@ extension SwiftDataOfflineRepository {
     }
 
     private func updateTrackMetadata(_ track: OfflineTrack, from song: SubsonicSong) {
-        track.title = song.title ?? "Untitled"
+        track.title = song.title ?? "Untitled".localized
         track.albumTitle = song.album
         track.artistName = song.artist
         track.albumArtistName = song.albumArtist

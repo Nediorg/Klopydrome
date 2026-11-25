@@ -19,7 +19,8 @@ struct AppSettingsView: View {
             SharesManagerView()
                 .tabItem { Label("Links".localized, systemImage: "link") }
         }
-        .frame(width: 640, height: 500)
+        .frame(width: 640)
+        .frame(minHeight: 360, idealHeight: 500, maxHeight: 680)
     }
 }
 

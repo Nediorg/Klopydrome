@@ -1,5 +1,5 @@
 import AppKit
-import ObjectiveC
+import NavidromeClient
 import SwiftUI
 
 struct InteractiveSliderTrack: NSViewRepresentable {
@@ -26,11 +26,7 @@ struct InteractiveSliderTrack: NSViewRepresentable {
     }
 }
 
-// MARK: - AppKit View Implementation
-
-final class InteractiveSliderTrackView: NSView {
-    private static var swizzledHostClasses = Set<ObjectIdentifier>()
-
+final class InteractiveSliderTrackView: NSControl {
     var onDragStarted: (() -> Void)?
     var onDragChanged: ((CGFloat) -> Void)?
     var onDragEnded: ((CGFloat) -> Void)?
@@ -41,13 +37,22 @@ final class InteractiveSliderTrackView: NSView {
     private(set) var lastReportedProgress: CGFloat = 0
     private var trackingArea: NSTrackingArea?
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+    }
+
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func viewDidMoveToSuperview() {
-        super.viewDidMoveToSuperview()
-        guard let host = self.superview else { return }
-        Self.ensureHostHitTestEnabled(on: type(of: host))
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = superview.map { convert(point, from: $0) } ?? point
+        return bounds.contains(local) ? self : nil
     }
 
     override func updateTrackingAreas() {
@@ -132,34 +137,5 @@ final class InteractiveSliderTrackView: NSView {
         }
         guard size.width > 0 else { return 0 }
         return min(max(point.x / size.width, 0), 1)
-    }
-
-    // MARK: - Platform View Host Swizzling
-
-    static func ensureHostHitTestEnabled(on hostClass: AnyClass) {
-        let id = ObjectIdentifier(hostClass)
-        guard !swizzledHostClasses.contains(id) else { return }
-        swizzledHostClasses.insert(id)
-
-        let selector = #selector(NSView.hitTest(_:))
-        guard let originalMethod = class_getInstanceMethod(hostClass, selector) else { return }
-        let originalIMP = method_getImplementation(originalMethod)
-
-        typealias HitTestIMP = @convention(c) (AnyObject, Selector, NSPoint) -> NSView?
-        let oldHitTest = unsafeBitCast(originalIMP, to: HitTestIMP.self)
-
-        guard let superHitTestIMP = class_getMethodImplementation(NSView.self, selector) else { return }
-        let superHitTest = unsafeBitCast(superHitTestIMP, to: HitTestIMP.self)
-
-        let newHitTest: @convention(block) (AnyObject, NSPoint) -> NSView? = { (selfObj, point) in
-            if let hit = superHitTest(selfObj, selector, point),
-               hit is InteractiveSliderTrackView {
-                return hit
-            }
-            return oldHitTest(selfObj, selector, point)
-        }
-
-        let newIMP = imp_implementationWithBlock(newHitTest)
-        method_setImplementation(originalMethod, newIMP)
     }
 }

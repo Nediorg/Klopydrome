@@ -122,4 +122,34 @@ extension AppState {
         }
         return ids.compactMap { byID[$0] }
     }
+
+    func movePlaylistTrack(playlistId: String, fromIndex: Int, toIndex: Int) async throws {
+        guard confirmOfflineAction() else { throw SubsonicError.offline }
+        guard let navidrome, allowsNetworkRequests else { throw SubsonicError.offline }
+        let epoch = activeSessionEpoch
+        try await navidrome.movePlaylistTrack(playlistId: playlistId, fromIndex: fromIndex, toIndex: toIndex)
+        guard activeSessionEpoch == epoch else { return }
+        if var state = playlistLoadStates[playlistId], let oldDetail = state.detail {
+            let updatedDetail = PlaylistDetail(
+                id: oldDetail.id,
+                name: oldDetail.name,
+                comment: oldDetail.comment,
+                owner: oldDetail.owner,
+                coverArt: oldDetail.coverArt,
+                songCount: state.songs.count,
+                duration: oldDetail.duration,
+                created: oldDetail.created,
+                changed: oldDetail.changed,
+                isPublic: oldDetail.isPublic,
+                isReadonly: oldDetail.isReadonly,
+                validUntil: oldDetail.validUntil,
+                entry: state.songs
+            )
+            state.detail = updatedDetail
+            playlistLoadStates[playlistId] = state
+            cachePlaylistDetail(updatedDetail)
+            await persistPlaylistDetailToDisk(updatedDetail)
+            try? await offlineRepository?.savePlaylistDetail(updatedDetail)
+        }
+    }
 }

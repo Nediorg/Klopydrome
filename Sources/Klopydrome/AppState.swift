@@ -119,10 +119,14 @@ final class AppState {
         }
     }
 
-    var isCreatingPlaylist = false
-    var creatingPlaylistSongs: [SubsonicSong] = []
-    var editingPlaylistTarget: PlaylistSummary?
-    var onPlaylistModalSaved: (() -> Void)?
+    struct PlaylistModalRequest: Identifiable {
+        let id = UUID()
+        let songs: [SubsonicSong]
+        let existing: PlaylistSummary?
+        let onSaved: (() -> Void)?
+    }
+
+    var playlistModalRequest: PlaylistModalRequest?
 
     var editingSmartPlaylist: SmartPlaylistEditorTarget?
 
@@ -131,10 +135,7 @@ final class AppState {
         existing: PlaylistSummary? = nil,
         onSaved: (() -> Void)? = nil
     ) {
-        creatingPlaylistSongs = songs
-        editingPlaylistTarget = existing
-        onPlaylistModalSaved = onSaved
-        isCreatingPlaylist = true
+        playlistModalRequest = PlaylistModalRequest(songs: songs, existing: existing, onSaved: onSaved)
     }
 
     func openSmartPlaylistEditor(
@@ -277,19 +278,7 @@ final class AppState {
         configurePlayerLifecycle()
         loadPersisted()
         restorePlaybackExitPreferences()
-        player.configureCrossfade(
-            enabled: serverConfig.effectiveAutomixEnabled,
-            fadeDuration: serverConfig.effectiveAutomixFadeDuration,
-            applyToAlbums: serverConfig.effectiveAutomixApplyToAlbums
-        )
-        player.configureReplayGain(
-            mode: serverConfig.effectiveReplayGainMode,
-            preampDB: serverConfig.effectiveReplayGainPreampDB
-        )
-        player.configureSilenceTrim(mode: serverConfig.effectiveSilenceTrimMode)
-        player.configureNextTrackPreloading(
-            enabled: serverConfig.effectiveNextTrackPreloadingEnabled
-        )
+        applyPlaybackSettings(from: serverConfig)
         loadFollowedPlaylists()
         queuePersistenceEnabled = UserDefaults.standard.object(forKey: queuePersistenceKey) as? Bool ?? false
         NetworkMonitor.shared.onConnectivityRestored = { [weak self] in
@@ -358,23 +347,79 @@ extension AppState {
         if !serverConfig.url.isEmpty {
             let initialCache = CacheManager(rootURL: CacheManager.root(forServer: effectiveStorageKey))
             self.cache = initialCache
-            CoverArtStore.shared.configure(
-                client: nil,
-                cache: initialCache,
-                coverResolution: serverConfig.coverResolution ?? .high,
-                adaptiveCellularDataEnabled: serverConfig.effectiveAdaptiveCellularDataEnabled
-            )
+            configureCoverArt(client: nil, cache: initialCache)
         }
+        applyPlaybackSettings(from: serverConfig)
+    }
+
+    func applyPlaybackSettings(from config: ServerConfig) {
         player.configureCrossfade(
-            enabled: serverConfig.effectiveAutomixEnabled,
-            fadeDuration: serverConfig.effectiveAutomixFadeDuration,
-            applyToAlbums: serverConfig.effectiveAutomixApplyToAlbums
+            enabled: config.effectiveAutomixEnabled,
+            fadeDuration: config.effectiveAutomixFadeDuration,
+            applyToAlbums: config.effectiveAutomixApplyToAlbums
         )
         player.configureReplayGain(
-            mode: serverConfig.effectiveReplayGainMode,
-            preampDB: serverConfig.effectiveReplayGainPreampDB
+            mode: config.effectiveReplayGainMode,
+            preampDB: config.effectiveReplayGainPreampDB
         )
-        player.configureSilenceTrim(mode: serverConfig.effectiveSilenceTrimMode)
+        player.configureSilenceTrim(mode: config.effectiveSilenceTrimMode)
+        player.configureNextTrackPreloading(enabled: config.effectiveNextTrackPreloadingEnabled)
+    }
+
+    func configureCoverArt(client: SubsonicClient?, cache: CacheManager?) {
+        CoverArtStore.shared.configure(
+            client: client,
+            cache: cache,
+            coverResolution: serverConfig.coverResolution ?? .high,
+            adaptiveCellularDataEnabled: serverConfig.effectiveAdaptiveCellularDataEnabled
+        )
+    }
+
+    func suspendSessionTasks(stopReconnect: Bool = true, cancelPlaybackSupport: Bool = false) {
+        if stopReconnect {
+            stopReconnectLoop()
+        }
+        warmupTask?.cancel()
+        warmupTask = nil
+        stopScanStatusPolling()
+        cancelPlaylistLoads()
+        lyricsTask?.cancel()
+        lyricsTask = nil
+        if cancelPlaybackSupport {
+            cancelAutomaticPlaybackCache()
+            currentCacheTask?.cancel()
+            currentCacheTask = nil
+            scrobbleTask?.cancel()
+            scrobbleTask = nil
+            queueSaveTask?.cancel()
+            queueSaveTask = nil
+            queueRestoreTask?.cancel()
+            queueRestoreTask = nil
+        }
+    }
+
+    func isTransientTransportError(_ error: Error) -> Bool {
+        if let subsonic = error as? SubsonicError, subsonic == .offline { return true }
+        switch TransportErrorClassifier.classify(error) {
+        case .noNetwork, .serverUnreachable, .serverError:
+            return true
+        case .authFailure, .clientError, .cancelled:
+            return false
+        }
+    }
+
+    func replaceFavorites(
+        artists: [Artist]? = nil,
+        albums: [SubsonicAlbum]? = nil,
+        songs: [SubsonicSong]? = nil,
+        markLoaded: Bool = true
+    ) {
+        if let artists { library.favoritesArtists = artists }
+        if let albums { library.favoritesAlbums = albums }
+        if let songs { library.favoritesSongs = songs }
+        if markLoaded && (artists != nil || albums != nil || songs != nil) {
+            library.favoritesLoaded = true
+        }
     }
 
     func persist() {

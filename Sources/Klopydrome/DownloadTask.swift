@@ -205,7 +205,7 @@ extension AppState {
                 return true
             } catch is CancellationError {
                 return false
-            } catch where isTransientDownloadError(error) {
+            } catch where isTransientTransportError(error) {
                 attempt += 1
                 guard await waitForNetworkConnectivity(taskID: taskID, songID: song.id) else { return false }
                 if attempt < 3 {
@@ -216,18 +216,6 @@ extension AppState {
             }
         }
         return false
-    }
-
-    private func isTransientDownloadError(_ error: Error) -> Bool {
-        if let subsonicError = error as? SubsonicError, subsonicError == .offline {
-            return true
-        }
-        switch TransportErrorClassifier.classify(error) {
-        case .noNetwork, .serverUnreachable, .serverError:
-            return true
-        case .authFailure, .clientError, .cancelled:
-            return false
-        }
     }
 
     func setTaskState(_ taskID: UUID, _ state: DownloadTask.State) {

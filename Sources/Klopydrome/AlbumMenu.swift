@@ -13,10 +13,10 @@ struct AlbumContextMenuItems: View {
     }
 
     var body: some View {
-        Button(L10n.format("format.album.play", album.displayName)) {
+        Button(L10n.format("format.play", album.displayName)) {
             app.play(album)
         }
-        Button(L10n.format("format.album.shuffle", album.displayName)) {
+        Button(L10n.format("format.shuffle", album.displayName)) {
             Task { await app.playShuffled(album) }
         }
         Button("Play Next".localized) {

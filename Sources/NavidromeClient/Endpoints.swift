@@ -269,7 +269,7 @@ public extension SubsonicClient {
         let path = "api/playlist/\(playlistId)/image"
         let url = config.baseURL.appendingPathComponent(path)
 
-        let boundary = "KlopydromeBoundary\(UUID().uuidString)"
+        let boundary = "SubsonicMultipartBoundary\(UUID().uuidString)"
         var body = Data()
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
         body.append("Content-Disposition: form-data; name=\"image\"; filename=\"cover.png\"\r\n".data(using: .utf8)!)

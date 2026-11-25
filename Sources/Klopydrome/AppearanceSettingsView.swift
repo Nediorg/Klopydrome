@@ -12,14 +12,9 @@ struct AppearanceSettingsView: View {
         }
         .formStyle(.grouped)
         .padding()
-        .onChange(of: app.serverConfig) { _, newConfig in
+        .onChange(of: app.serverConfig) { _, _ in
             app.saveSettings()
-            CoverArtStore.shared.configure(
-                client: app.client,
-                cache: app.cache,
-                coverResolution: newConfig.coverResolution ?? .high,
-                adaptiveCellularDataEnabled: newConfig.effectiveAdaptiveCellularDataEnabled
-            )
+            app.configureCoverArt(client: app.client, cache: app.cache)
         }
     }
 

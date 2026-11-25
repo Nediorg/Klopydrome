@@ -82,7 +82,7 @@ struct PlaybackSettingsView: View {
                 Toggle("Auto-scrobbling".localized, isOn: $app.scrobblingEnabled)
                 Toggle("Remember queue".localized, isOn: $app.queuePersistenceEnabled)
             } header: {
-                Text("Look and Feel".localized)
+                Text("Playback".localized)
             } footer: {
                 Text("Saves playback position and queue across app launches.".localized)
             }
@@ -144,7 +144,7 @@ struct PlaybackSettingsView: View {
                         .font(.body.monospacedDigit())
                         .foregroundStyle(.secondary)
 
-                    Stepper("", onIncrement: {
+                    Stepper("Time Offset".localized, onIncrement: {
                         let offsetMilliseconds = currentOffsetMs + 50
                         app.serverConfig.lyricsDefaultOffset = Double(offsetMilliseconds) / 1000.0
                     }, onDecrement: {
@@ -152,6 +152,7 @@ struct PlaybackSettingsView: View {
                         app.serverConfig.lyricsDefaultOffset = Double(offsetMilliseconds) / 1000.0
                     })
                     .labelsHidden()
+                    .accessibilityLabel("Time Offset".localized)
                 }
 
                 if app.serverConfig.effectiveLyricsDefaultOffset != 0 {
@@ -168,19 +169,7 @@ struct PlaybackSettingsView: View {
         .formStyle(.grouped)
         .padding()
         .onChange(of: app.serverConfig) { _, config in
-            app.player.configureCrossfade(
-                enabled: config.effectiveAutomixEnabled,
-                fadeDuration: config.effectiveAutomixFadeDuration,
-                applyToAlbums: config.effectiveAutomixApplyToAlbums
-            )
-            app.player.configureReplayGain(
-                mode: config.effectiveReplayGainMode,
-                preampDB: config.effectiveReplayGainPreampDB
-            )
-            app.player.configureSilenceTrim(mode: config.effectiveSilenceTrimMode)
-            app.player.configureNextTrackPreloading(
-                enabled: config.effectiveNextTrackPreloadingEnabled
-            )
+            app.applyPlaybackSettings(from: config)
             app.saveSettings()
         }
     }

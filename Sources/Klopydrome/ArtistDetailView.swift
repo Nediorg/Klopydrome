@@ -108,7 +108,7 @@ struct ArtistDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .inWindowModal(isPresented: $showInfoSheet) {
+        .sheet(isPresented: $showInfoSheet) {
             ArtistInfoSheet(
                 artist: artist,
                 detail: displayDetail,
@@ -142,7 +142,7 @@ struct ArtistDetailView: View {
                         Button {
                             app.openAlbumInLibrary(album)
                         } label: {
-                            AlbumCard(album: album, width: 150, showsYear: false, reservesTitleLines: false)
+                            AlbumCard(album: album, width: 150, showsYear: false, reservesTitleLines: true)
                         }
                         .buttonStyle(.plain)
                     }
@@ -347,7 +347,6 @@ private extension ArtistDetailView {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help((albumsExpanded ? "Collapse Albums" : "Show albums in grid").localized)
                 .accessibilityLabel((albumsExpanded ? "Collapse Albums" : "Show albums in grid").localized)
                 Spacer()
                 AlbumSortMenu(sort: $albumSort, descending: $albumsDescending)

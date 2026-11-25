@@ -109,7 +109,7 @@ extension AppState {
                     await enterDegradedMode(reason: .serverUnreachable(nil))
                     return
                 }
-                await discardPendingMutations(mutations, store: store)
+                await discardPendingMutations(store: store, mutations: mutations)
                 _ = await reconnect(silent: false, promptMutations: false)
             }
         } else {
@@ -134,18 +134,5 @@ extension AppState {
             authMode: serverConfig.authMode
         ))
         return (try? await probe.pingProbe(timeout: 5)) != nil
-    }
-
-    private func discardPendingMutations(_ mutations: OfflineMutations, store: OfflineMutationStore?) async {
-        await store?.clear()
-        withMutation(keyPath: \.starOverrides) { starOverrides.removeAll() }
-        withMutation(keyPath: \.ratingOverrides) { ratingOverrides.removeAll() }
-        for (id, star) in mutations.stars where star.kind == .playlist {
-            if star.isStarred {
-                followedPlaylistIDs.remove(id)
-            } else {
-                followedPlaylistIDs.insert(id)
-            }
-        }
     }
 }

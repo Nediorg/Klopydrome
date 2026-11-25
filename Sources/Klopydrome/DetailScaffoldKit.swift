@@ -1,3 +1,4 @@
+import NavidromeClient
 import SwiftUI
 
 struct DetailUnavailableView: View {
@@ -45,10 +46,10 @@ struct DetailInlineErrorBanner: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(AMColor.surfaceLight.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                .strokeBorder(AMColor.divider, lineWidth: 1)
         )
     }
 }

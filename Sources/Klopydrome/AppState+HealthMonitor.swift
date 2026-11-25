@@ -87,10 +87,7 @@ extension AppState {
             return
         }
 
-        warmupTask?.cancel()
-        warmupTask = nil
-        stopScanStatusPolling()
-        cancelPlaylistLoads()
+        suspendSessionTasks(stopReconnect: false)
         pauseDownloadWorkerForOffline()
 
         let failures = max(1, healthTracker.consecutiveProbeFailures)
@@ -105,12 +102,7 @@ extension AppState {
         updateConnectionState(.degraded(reason: reason, nextRetryAt: retryAt, consecutiveFailures: failures))
 
         await hydrateOfflineStoreIfNeeded(preserveExistingLibrary: !library.homeShelves.isEmpty || !library.albums.isEmpty)
-        CoverArtStore.shared.configure(
-            client: client,
-            cache: cache,
-            coverResolution: serverConfig.coverResolution ?? .high,
-            adaptiveCellularDataEnabled: serverConfig.effectiveAdaptiveCellularDataEnabled
-        )
+        configureCoverArt(client: client, cache: cache)
 
         if canAutoReconnect {
             scheduleReconnectLoop()

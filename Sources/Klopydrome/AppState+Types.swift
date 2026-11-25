@@ -132,8 +132,6 @@ struct NavigationState {
             case .search: return "Search".localized
             }
         }
-
-        var isSidebarRow: Bool { self != .search }
     }
 
     static let visibleLibrarySectionsKey = "VisibleLibrarySections"

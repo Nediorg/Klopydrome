@@ -274,13 +274,13 @@ extension AlbumInfoSheet {
     private func discSection(_ item: (disc: Int, songs: [SubsonicSong])) -> some View {
         let subtitle = detail.discTitle(for: item.disc)
         let count = item.songs.count
-        let headerTitle: String = {
+        let baseTitle: String = {
             if let subtitle, !subtitle.isEmpty {
-                return String(format: "Disc %d: \"%@\" (%d tracks)".localized, item.disc, subtitle, count)
-            } else {
-                return String(format: "Disc %d (%d tracks)".localized, item.disc, count)
+                return String(format: "Disc %d: \"%@\"".localized, item.disc, subtitle)
             }
+            return String(format: "Disc %d".localized, item.disc)
         }()
+        let headerTitle = "\(baseTitle) (\(count) \(Pluralized.track(count)))"
         let discDuration = item.songs.reduce(0) { $0 + ($1.duration ?? 0) }
 
         return VStack(alignment: .leading, spacing: 8) {

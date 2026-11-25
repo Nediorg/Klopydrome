@@ -9,8 +9,7 @@ struct DiscordStatusRow: View {
                 .foregroundStyle(statusColor)
         }
         .help(
-            "Current Discord connection status. If there is no activity, "
-                + "check that Discord is running and the Application ID is correct.".localized
+            "Current Discord connection status. If there is no activity, check that Discord is running and the Application ID is correct.".localized
         )
     }
 

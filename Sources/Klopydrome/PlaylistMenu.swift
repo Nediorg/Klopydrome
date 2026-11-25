@@ -37,10 +37,10 @@ struct PlaylistContextMenuItems: View {
 
         if hasSongs {
             Divider()
-            Button(L10n.format("format.playlist.play", playlist.displayName)) {
+            Button(L10n.format("format.play", playlist.displayName)) {
                 Task { await app.play(playlist) }
             }
-            Button(L10n.format("format.playlist.shuffle", playlist.displayName)) {
+            Button(L10n.format("format.shuffle", playlist.displayName)) {
                 Task { await app.playShuffled(playlist) }
             }
             Button("Play Next".localized) {

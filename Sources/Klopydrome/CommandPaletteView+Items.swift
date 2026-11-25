@@ -142,7 +142,7 @@ extension CommandPaletteView {
             ),
             CommandPaletteItem(
                 id: "act_prev",
-                title: "Previous track".localized,
+                title: "Previous Track".localized,
                 subtitle: nil,
                 icon: "backward.fill",
                 coverArt: nil,
@@ -266,9 +266,6 @@ extension CommandPaletteView {
     }
 
     private static func selectSection(_ section: NavigationState.Section, in app: AppState) {
-        app.nav.selected = section
-        app.nav.history.removeAll()
-        app.nav.forwardHistory.removeAll()
-        app.nav.navVersion += 1
+        app.selectSection(section)
     }
 }

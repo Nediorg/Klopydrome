@@ -219,12 +219,7 @@ extension AppState {
         await flushMutationsIfNeeded(policy: mutationFlushPolicy)
         guard epoch == activeSessionEpoch else { return }
 
-        CoverArtStore.shared.configure(
-            client: client,
-            cache: newCache,
-            coverResolution: serverConfig.coverResolution ?? .high,
-            adaptiveCellularDataEnabled: serverConfig.effectiveAdaptiveCellularDataEnabled
-        )
+        configureCoverArt(client: client, cache: newCache)
         CoverArtStore.shared.invalidateFailedKeys()
 
         await resetLibraryForConnection(newCache: newCache, epoch: epoch)

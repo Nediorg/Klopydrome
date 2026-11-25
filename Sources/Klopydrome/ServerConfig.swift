@@ -64,7 +64,7 @@ extension ServerConfig {
     var effectiveLyricsFontSize: LyricsFontSize { lyricsFontSize ?? .standard }
     var effectiveLyricsAnimationMotion: LyricsAnimationMotion { lyricsAnimationMotion ?? .smooth }
     var effectiveLyricsBlurEnabled: Bool { lyricsBlurEnabled ?? true }
-    var effectiveLyricsCountdownEnabled: Bool { true }
+    var effectiveLyricsCountdownEnabled: Bool { lyricsCountdownEnabled ?? true }
     var effectiveLyricsDefaultOffset: Double { lyricsDefaultOffset ?? 0.0 }
     var effectiveAutoReconnectEnabled: Bool { autoReconnectEnabled ?? true }
     var effectiveForceOfflineMode: Bool { forceOfflineMode ?? false }
