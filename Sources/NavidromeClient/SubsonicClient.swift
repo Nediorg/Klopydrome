@@ -30,45 +30,35 @@ public struct SubsonicConfig: Equatable, Sendable {
 public final class SubsonicClient: @unchecked Sendable {
     public let config: SubsonicConfig
     let session: URLSession
+    private let ownsSession: Bool
     private var sessionSalt: String
     private var sessionToken: String
+    private var _cachedAuthItems: [URLQueryItem] = []
     private var _supportedExtensions: Set<String> = []
     private var _extensionVersions: [String: Set<Int>] = [:]
-    private var _onHealthEvent: (@Sendable (TransportHealthEvent) -> Void)?
-    private var _isCircuitOpen: (@Sendable () -> Bool)?
+    private var _serverType: String?
+    private var _serverVersion: String?
+    private var _serverAPIVersion: String?
+    private var _isOpenSubsonic: Bool?
+    private let hooks = TransportHooks()
+    private let transport: HTTPTransport
     private let stateLock = NSLock()
 
     public var onHealthEvent: (@Sendable (TransportHealthEvent) -> Void)? {
-        get {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return _onHealthEvent
-        }
-        set {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            _onHealthEvent = newValue
-        }
+        get { hooks.onHealthEvent }
+        set { hooks.onHealthEvent = newValue }
     }
 
     public var isCircuitOpen: (@Sendable () -> Bool)? {
-        get {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return _isCircuitOpen
-        }
-        set {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            _isCircuitOpen = newValue
-        }
+        get { hooks.isCircuitOpen }
+        set { hooks.isCircuitOpen = newValue }
     }
 
-    public var supportedExtensions: Set<String> {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return _supportedExtensions
-    }
+    public var supportedExtensions: Set<String> { stateLock.withLock { _supportedExtensions } }
+    public var serverType: String? { stateLock.withLock { _serverType } }
+    public var serverVersion: String? { stateLock.withLock { _serverVersion } }
+    public var serverAPIVersion: String? { stateLock.withLock { _serverAPIVersion } }
+    public var isOpenSubsonic: Bool? { stateLock.withLock { _isOpenSubsonic } }
 
     public func setSupportedExtensions(_ extensions: Set<String>) {
         stateLock.lock()
@@ -93,27 +83,45 @@ public final class SubsonicClient: @unchecked Sendable {
     public func supportsExtension(_ name: String, version: Int = 1) -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
-        if version == 1 && _supportedExtensions.contains(name) { return true }
-        return _extensionVersions[name]?.contains(version) == true
+        if let versions = _extensionVersions[name] {
+            return versions.contains(version)
+        }
+        return version == 1 && _supportedExtensions.contains(name)
     }
 
     public init(config: SubsonicConfig, session: URLSession? = nil) {
         self.config = config
+        self.ownsSession = session == nil
         let salt = Self.randomSalt(length: 16)
         self.sessionSalt = salt
-        self.sessionToken = Self.md5Hex("\(config.password)\(salt)")
+        let token = Self.md5Hex("\(config.password)\(salt)")
+        self.sessionToken = token
+        self._cachedAuthItems = Self.buildAuthQueryItems(config: config, salt: salt, token: token)
 
-        if let session {
-            self.session = session
-        } else {
-            let configuration = URLSessionConfiguration.default
-            configuration.timeoutIntervalForRequest = 15
-            configuration.timeoutIntervalForResource = 3600
-            configuration.waitsForConnectivity = false
-            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            configuration.urlCache = nil
-            configuration.httpAdditionalHeaders = ["User-Agent": "\(config.clientName)/\(config.apiVersion)"]
-            self.session = URLSession(configuration: configuration)
+        let resolvedSession = session ?? TransportHooks.makeDefaultSession(
+            userAgent: "\(config.clientName)/\(config.apiVersion)",
+            resourceTimeout: 3600
+        )
+        self.session = resolvedSession
+        self.transport = HTTPTransport(
+            session: resolvedSession,
+            hooks: hooks,
+            adapter: HTTPTransport.ErrorAdapter(
+                offlineError: { SubsonicError.offline },
+                invalidResponseError: nil,
+                httpError: { status, _ in SubsonicError.http(status: status) },
+                httpStatus: { error in
+                    if case SubsonicError.http(let status) = error { return status }
+                    return nil
+                },
+                sanitizeError: { SubsonicClient.redactCredentials(in: $0) }
+            )
+        )
+    }
+
+    deinit {
+        if ownsSession {
+            session.finishTasksAndInvalidate()
         }
     }
 
@@ -121,17 +129,23 @@ public final class SubsonicClient: @unchecked Sendable {
         stateLock.lock()
         defer { stateLock.unlock() }
         let salt = Self.randomSalt(length: 16)
+        let token = Self.md5Hex("\(config.password)\(salt)")
         self.sessionSalt = salt
-        self.sessionToken = Self.md5Hex("\(config.password)\(salt)")
+        self.sessionToken = token
+        self._cachedAuthItems = Self.buildAuthQueryItems(config: config, salt: salt, token: token)
     }
 
     // MARK: - Auth
 
     var authQueryItems: [URLQueryItem] {
-        stateLock.lock()
-        let salt = sessionSalt
-        let token = sessionToken
-        stateLock.unlock()
+        stateLock.withLock { _cachedAuthItems }
+    }
+
+    private static func buildAuthQueryItems(
+        config: SubsonicConfig,
+        salt: String,
+        token: String
+    ) -> [URLQueryItem] {
         var items = [URLQueryItem(name: "u", value: config.username)]
         switch config.authMode {
         case .token:
@@ -175,7 +189,7 @@ public final class SubsonicClient: @unchecked Sendable {
         }
         var mergedItems = components.queryItems ?? []
         mergedItems.append(contentsOf: items)
-        components.queryItems = mergedItems
+        components.percentEncodedQuery = Self.formURLEncodedQuery(mergedItems)
         guard let url = components.url else {
             throw SubsonicError.invalidURL
         }
@@ -184,65 +198,8 @@ public final class SubsonicClient: @unchecked Sendable {
 
     // MARK: - HTTP
 
-    struct RequestOptions {
-        var maxAttempts: Int = 2
-        var bypassCircuitBreaker: Bool = false
-        var reportSuccess: Bool = true
-    }
-
-    private func isRetryable(error: Error) -> Bool {
-        if let urlError = error as? URLError {
-            switch urlError.code {
-            case .timedOut, .networkConnectionLost:
-                return true
-            default:
-                return false
-            }
-        }
-        if case SubsonicError.http(let status) = error {
-            return [502, 503, 504].contains(status)
-        }
-        return false
-    }
-
     private func reportHealth(_ event: TransportHealthEvent) {
         onHealthEvent?(event)
-    }
-
-    private func reportError(_ error: Error) {
-        let kind = TransportErrorClassifier.classify(error)
-        guard kind != .cancelled else { return }
-        reportHealth(.failure(kind, message: error.localizedDescription))
-    }
-
-    private func executeRequest(_ request: URLRequest, options: RequestOptions) async throws -> Data {
-        if !options.bypassCircuitBreaker, isCircuitOpen?() == true {
-            throw SubsonicError.offline
-        }
-        let maxAttempts = max(1, options.maxAttempts)
-        for attempt in 1...maxAttempts {
-            do {
-                let (data, response) = try await session.data(for: request)
-                if let http = response as? HTTPURLResponse {
-                    guard (200..<300).contains(http.statusCode) else {
-                        throw SubsonicError.http(status: http.statusCode)
-                    }
-                }
-                if options.reportSuccess {
-                    reportHealth(.success)
-                }
-                return data
-            } catch {
-                if attempt < maxAttempts && isRetryable(error: error) {
-                    let delay = Double(attempt) * 0.3
-                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    continue
-                }
-                reportError(error)
-                throw error
-            }
-        }
-        preconditionFailure("maxAttempts is always >= 1")
     }
 
     func requestData(
@@ -254,8 +211,8 @@ public final class SubsonicClient: @unchecked Sendable {
     ) async throws -> Data {
         let url = try buildURL(endpoint: endpoint, params: params, json: json)
         let request = URLRequest(url: url)
-        let options = RequestOptions(maxAttempts: maxAttempts, reportSuccess: reportSuccess)
-        return try await executeRequest(request, options: options)
+        let options = HTTPTransport.RequestOptions(maxAttempts: maxAttempts, reportSuccess: reportSuccess)
+        return try await transport.send(request, options: options).data
     }
 
     func requestEnvelope(
@@ -270,13 +227,13 @@ public final class SubsonicClient: @unchecked Sendable {
         if let timeout {
             request.timeoutInterval = timeout
         }
-        let options = RequestOptions(
+        let options = HTTPTransport.RequestOptions(
             maxAttempts: maxAttempts,
             bypassCircuitBreaker: bypassCircuitBreaker,
             reportSuccess: false
         )
-        let data = try await executeRequest(request, options: options)
-        return try decodeAndReportEnvelope(from: data)
+        let response = try await transport.send(request, options: options)
+        return try decodeAndReportEnvelope(from: response.data, contentType: response.contentType)
     }
 
     func requestPostEnvelope(
@@ -288,36 +245,35 @@ public final class SubsonicClient: @unchecked Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        var comp = URLComponents()
-        comp.queryItems = bodyParams
-        let bodyString = comp.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        request.httpBody = bodyString?.data(using: .utf8)
-        let options = RequestOptions(maxAttempts: 1, reportSuccess: false)
-        let data = try await executeRequest(request, options: options)
-        return try decodeAndReportEnvelope(from: data)
+        let bodyString = Self.formURLEncodedQuery(bodyParams)
+        request.httpBody = bodyString.data(using: .utf8)
+        let options = HTTPTransport.RequestOptions(maxAttempts: 1, reportSuccess: false)
+        let response = try await transport.send(request, options: options)
+        return try decodeAndReportEnvelope(from: response.data, contentType: response.contentType)
     }
 
     @discardableResult
     func requestFormOrGetEnvelope(
         endpoint: String,
-        params: [URLQueryItem]
+        params: [URLQueryItem],
+        maxAttempts: Int = 1
     ) async throws -> SubsonicEnvelope {
         if supportedExtensions.contains("formPost") {
             return try await requestPostEnvelope(endpoint: endpoint, bodyParams: params)
         }
-        return try await requestEnvelope(endpoint: endpoint, params: params)
+        return try await requestEnvelope(endpoint: endpoint, params: params, maxAttempts: maxAttempts)
     }
 
-    func decodeAndReportEnvelope(from data: Data) throws -> SubsonicEnvelope {
+    func decodeAndReportEnvelope(from data: Data, contentType: String? = nil) throws -> SubsonicEnvelope {
         do {
             let envelope = try decodeEnvelope(from: data)
             reportHealth(.success)
             return envelope
         } catch {
-            if TransportErrorClassifier.isProxyErrorHTML(data) {
+            if TransportErrorClassifier.isProxyErrorHTML(data, contentType: contentType) {
                 reportHealth(.failure(.serverError(502), message: error.localizedDescription))
             } else {
-                reportError(error)
+                hooks.reportError(error)
             }
             throw error
         }
@@ -329,13 +285,14 @@ public final class SubsonicClient: @unchecked Sendable {
             let envelope = response.subsonicResponse
             guard envelope.status == "ok" else {
                 if let error = envelope.error {
-                    throw SubsonicError.server(code: error.code, message: error.message)
+                    throw SubsonicError.server(code: error.code, message: error.message ?? "")
                 }
                 throw SubsonicError.server(
                     code: 0,
                     message: "Server returned status '\(envelope.status)'."
                 )
             }
+            recordServerMetadata(from: envelope)
             return envelope
         } catch let error as SubsonicError {
             throw error
@@ -343,5 +300,89 @@ public final class SubsonicClient: @unchecked Sendable {
             let detail = SubsonicDecodingContext.describe(error, from: data)
             throw SubsonicError.decoding(description: detail)
         }
+    }
+
+    private func recordServerMetadata(from envelope: SubsonicEnvelope) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let type = envelope.type, !type.isEmpty { _serverType = type }
+        if let serverVersion = envelope.serverVersion, !serverVersion.isEmpty { _serverVersion = serverVersion }
+        if let version = envelope.version, !version.isEmpty { _serverAPIVersion = version }
+        if let openSubsonic = envelope.openSubsonic { _isOpenSubsonic = openSubsonic }
+    }
+}
+
+extension SubsonicClient {
+    private static let queryComponentAllowed = CharacterSet.urlQueryAllowed
+        .subtracting(CharacterSet(charactersIn: "+;&=?#"))
+
+    private static let sensitiveQueryKeys: Set<String> = ["u", "p", "t", "s", "apiKey"]
+
+    static func formURLEncodedQuery(_ items: [URLQueryItem]) -> String {
+        items.map { item in
+            let encodedName = item.name.addingPercentEncoding(withAllowedCharacters: queryComponentAllowed) ?? item.name
+            guard let value = item.value else { return encodedName }
+            let encodedValue = value.addingPercentEncoding(withAllowedCharacters: queryComponentAllowed) ?? value
+            return "\(encodedName)=\(encodedValue)"
+        }.joined(separator: "&")
+    }
+
+    public static func redactCredentials(in error: Error) -> Error {
+        redactNSError(error as NSError)
+    }
+
+    private static func redactNSError(_ nsError: NSError) -> NSError {
+        var userInfo = nsError.userInfo
+        var modified = false
+        if let failingURL = userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+           let redacted = redactURL(failingURL) {
+            userInfo[NSURLErrorFailingURLErrorKey] = redacted
+            modified = true
+        }
+        if let failingStr = userInfo[NSURLErrorFailingURLStringErrorKey] as? String,
+           let url = URL(string: failingStr),
+           let redacted = redactURL(url) {
+            userInfo[NSURLErrorFailingURLStringErrorKey] = redacted.absoluteString
+            modified = true
+        }
+        if let underlying = userInfo[NSUnderlyingErrorKey] as? NSError {
+            let redactedUnderlying = redactNSError(underlying)
+            if redactedUnderlying !== underlying {
+                userInfo[NSUnderlyingErrorKey] = redactedUnderlying
+                modified = true
+            }
+        }
+        if let multiple = userInfo[NSMultipleUnderlyingErrorsKey] as? [NSError] {
+            var anyChanged = false
+            let redactedList = multiple.map { item -> NSError in
+                let redacted = redactNSError(item)
+                if redacted !== item { anyChanged = true }
+                return redacted
+            }
+            if anyChanged {
+                userInfo[NSMultipleUnderlyingErrorsKey] = redactedList
+                modified = true
+            }
+        }
+        guard modified else { return nsError }
+        return NSError(domain: nsError.domain, code: nsError.code, userInfo: userInfo)
+    }
+
+    private static func redactURL(_ url: URL) -> URL? {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = comps.queryItems, !items.isEmpty else {
+            return nil
+        }
+        var changed = false
+        let redactedItems = items.map { item -> URLQueryItem in
+            if sensitiveQueryKeys.contains(item.name) {
+                changed = true
+                return URLQueryItem(name: item.name, value: "REDACTED")
+            }
+            return item
+        }
+        guard changed else { return nil }
+        comps.queryItems = redactedItems
+        return comps.url
     }
 }

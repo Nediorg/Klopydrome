@@ -1,6 +1,6 @@
 import Foundation
 
-public enum SubsonicError: Error, LocalizedError, Equatable {
+public enum SubsonicError: Error, LocalizedError, Equatable, Sendable {
     case invalidURL
     case insecureConnection
     case offline

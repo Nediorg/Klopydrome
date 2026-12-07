@@ -24,10 +24,10 @@ public struct CacheLimits: Codable, Equatable, Sendable {
     }
 
     public static let `default` = CacheLimits(
-        maxTotalBytes: 2_000_000_000,
-        maxCoversBytes: 200_000_000,
-        maxStreamsBytes: 1_500_000_000,
-        maxMetadataBytes: 30_000_000
+        maxTotalBytes: 4 * 1024 * 1024 * 1024,
+        maxCoversBytes: 512 * 1024 * 1024,
+        maxStreamsBytes: 2 * 1024 * 1024 * 1024,
+        maxMetadataBytes: 64 * 1024 * 1024
     )
 }
 
@@ -35,18 +35,22 @@ public actor CacheManager {
     public let rootURL: URL
     private var _limits: CacheLimits
 
-    private let fileManager = FileManager.default
-    private var kindTotals: [CacheKind: Int] = [:]
-    private var totalsLoaded = false
-    private var totalsTask: Task<[CacheKind: Int], Never>?
-    private var streamsProtectedOnly = false
-    private var totalProtectedOnly = false
+    let fileManager = FileManager.default
+    var kindTotals: [CacheKind: Int] = [:]
+    var totalsGeneration = 0
+    var totalsLoaded = false
+    var totalsTask: Task<Void, Never>?
+    var protectedStreamsBytes = 0
+    var streamsProtectedOnly = false
+    var totalProtectedOnly = false
+    var onStreamsEvicted: (@Sendable ([String]) -> Void)?
 
     private var discographyByArtist: [String: [SubsonicSong]] = [:]
     private var discographyArtistOrder: [String] = []
     private let maxDiscographyArtists = 25
 
-    private static let allowedSanitizeScalars = CharacterSet.alphanumerics
+    static let maxFilenameUTF8Bytes = 255
+    static let allowedSanitizeScalars = CharacterSet.alphanumerics
         .union(CharacterSet(charactersIn: "-_."))
 
     public init(rootURL: URL? = nil, limits: CacheLimits = .default) {
@@ -73,27 +77,33 @@ public actor CacheManager {
         await evictIfNeeded()
     }
 
-    private var protectedKeys: Set<String> = []
+    var protectedKeys: Set<String> = []
+
+    public func setOnStreamsEvicted(_ handler: (@Sendable ([String]) -> Void)?) {
+        onStreamsEvicted = handler
+    }
 
     public func setProtectedKeys(_ keys: Set<String>) {
         self.protectedKeys = Set(keys.map { sanitize($0) })
+        recomputeProtectedStreamsBytes()
         streamsProtectedOnly = false
         totalProtectedOnly = false
     }
 
     public func addProtectedKeys(_ keys: Set<String>) {
         guard !keys.isEmpty else { return }
-        for key in keys {
-            protectedKeys.insert(sanitize(key))
+        var addedAny = false
+        for key in keys where protectedKeys.insert(sanitize(key)).inserted {
+            addedAny = true
         }
+        guard addedAny else { return }
+        recomputeProtectedStreamsBytes()
         streamsProtectedOnly = false
         totalProtectedOnly = false
     }
 
     public nonisolated static func root(forServer host: String) -> URL {
-        let safeHost = host
-            .replacingOccurrences(of: ":", with: "-")
-            .replacingOccurrences(of: "/", with: "-")
+        let safeHost = sanitizeServerDirectoryName(host)
         let caches = (try? FileManager.default.url(for: .cachesDirectory,
                                                     in: .userDomainMask,
                                                     appropriateFor: nil,
@@ -101,6 +111,18 @@ public actor CacheManager {
             .appendingPathComponent("NavidromeSwift", isDirectory: true)
         let base = caches ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent(safeHost, isDirectory: true)
+    }
+
+    public nonisolated static func sanitizeServerDirectoryName(_ host: String) -> String {
+        let preNormalized = host
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "\\", with: "-")
+        let sanitized = sanitizeKey(preNormalized)
+        if sanitized.isEmpty || sanitized == "." || sanitized == ".." {
+            return "server-\(sha256(host).prefix(8))"
+        }
+        return sanitized
     }
 
     public nonisolated func directory(for kind: CacheKind) -> URL {
@@ -127,43 +149,28 @@ public actor CacheManager {
         return "\(endpoint)#\(Self.sha256(seed).prefix(16))"
     }
 
-    private nonisolated static func sha256(_ string: String) -> String {
+    nonisolated static func sha256(_ string: String) -> String {
         let digest = SHA256.hash(data: Data(string.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private nonisolated func sanitize(_ key: String) -> String {
-        var result = String.UnicodeScalarView()
-        result.reserveCapacity(key.unicodeScalars.count)
+    public nonisolated static func isSafeRawKey(_ key: String) -> Bool {
+        guard !key.isEmpty else { return false }
         var previousWasDot = false
-        var wasLossy = false
         for scalar in key.unicodeScalars {
-            let safeScalar: Unicode.Scalar
-            if Self.allowedSanitizeScalars.contains(scalar) {
-                safeScalar = scalar
-            } else {
-                safeScalar = "_"
-                wasLossy = true
-            }
-            if safeScalar == "." {
-                if previousWasDot || result.isEmpty {
-                    wasLossy = true
-                    continue
-                }
+            guard allowedSanitizeScalars.contains(scalar) else { return false }
+            if scalar == "." {
+                if previousWasDot { return false }
                 previousWasDot = true
             } else {
                 previousWasDot = false
             }
-            result.append(safeScalar)
         }
-        let cleaned = String(result)
-        guard !cleaned.isEmpty else { return "unnamed-\(Self.sha256(key).prefix(8))" }
-        guard wasLossy else { return cleaned }
-        let suffixHash = Self.sha256(key).prefix(8)
-        if let dotIndex = cleaned.lastIndex(of: "."), dotIndex != cleaned.startIndex {
-            return "\(cleaned[..<dotIndex])-\(suffixHash)\(cleaned[dotIndex...])"
-        }
-        return "\(cleaned)-\(suffixHash)"
+        return key.unicodeScalars.first != "." && key.unicodeScalars.last != "."
+    }
+
+    private nonisolated func sanitize(_ key: String) -> String {
+        Self.sanitizeKey(key)
     }
 
     public func firstExistingData(for kind: CacheKind, keys: [String]) async -> (key: String, data: Data)? {
@@ -196,19 +203,32 @@ public actor CacheManager {
         return try? Data(contentsOf: url)
     }
 
+    private func ensureDirectory(for kind: CacheKind) {
+        let dir = directory(for: kind)
+        if !fileManager.fileExists(atPath: dir.path) {
+            try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+    }
+
     @discardableResult
     public func write(data: Data, to kind: CacheKind, key: String) async throws -> URL {
+        ensureDirectory(for: kind)
         let url = fileURL(for: kind, key: key)
         let oldSize = fileManager.fileExists(atPath: url.path) ? fileSize(url) : 0
         try data.write(to: url, options: .atomic)
-        addBytes(data.count - oldSize, to: kind)
+        let delta = data.count - oldSize
+        addBytes(delta, to: kind)
+        if kind == .streams && protectedKeys.contains(url.lastPathComponent) {
+            protectedStreamsBytes = max(0, protectedStreamsBytes + delta)
+        }
         resetProtectedOnlyFlags(for: kind)
-        await evictIfNeeded()
+        await evictIfNeeded(excluding: (kind, url.lastPathComponent))
         return url
     }
 
     @discardableResult
     public func moveFile(from source: URL, to kind: CacheKind, key: String) async throws -> URL {
+        ensureDirectory(for: kind)
         let url = fileURL(for: kind, key: key)
         let oldSize = fileManager.fileExists(atPath: url.path) ? fileSize(url) : 0
         if fileManager.fileExists(atPath: url.path) {
@@ -216,9 +236,14 @@ public actor CacheManager {
         } else {
             try fileManager.moveItem(at: source, to: url)
         }
-        addBytes(fileSize(url) - oldSize, to: kind)
+        try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        let delta = fileSize(url) - oldSize
+        addBytes(delta, to: kind)
+        if kind == .streams && protectedKeys.contains(url.lastPathComponent) {
+            protectedStreamsBytes = max(0, protectedStreamsBytes + delta)
+        }
         resetProtectedOnlyFlags(for: kind)
-        await evictIfNeeded()
+        await evictIfNeeded(excluding: (kind, url.lastPathComponent))
         return url
     }
 
@@ -227,6 +252,9 @@ public actor CacheManager {
         let size = fileSize(url)
         if (try? fileManager.removeItem(at: url)) != nil {
             addBytes(-size, to: kind)
+            if kind == .streams && protectedKeys.contains(url.lastPathComponent) {
+                protectedStreamsBytes = max(0, protectedStreamsBytes - size)
+            }
             resetProtectedOnlyFlags(for: kind)
         }
     }
@@ -250,13 +278,27 @@ public actor CacheManager {
         discographyArtistOrder = []
     }
 
-    public func clear(kind: CacheKind) async {
+    public func clear(kind: CacheKind, preservingProtected: Bool = false) async {
         let dir = directory(for: kind)
         guard let files = try? fileManager.contentsOfDirectory(atPath: dir.path) else { return }
+        var remainingBytes = 0
         for file in files {
-            try? fileManager.removeItem(atPath: dir.appendingPathComponent(file).path)
+            let path = dir.appendingPathComponent(file).path
+            if preservingProtected, kind == .streams, protectedKeys.contains(file) {
+                let size = (try? fileManager.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
+                remainingBytes += size
+                continue
+            }
+            try? fileManager.removeItem(atPath: path)
         }
-        kindTotals[kind] = 0
+        kindTotals[kind] = remainingBytes
+        if kind == .streams {
+            protectedStreamsBytes = preservingProtected ? remainingBytes : 0
+        }
+        if !totalsLoaded {
+            totalsGeneration &+= 1
+        }
+        resetProtectedOnlyFlags(for: kind)
     }
 
     public func cachedDiscography(for artistId: String) async -> [SubsonicSong]? {
@@ -275,7 +317,7 @@ public actor CacheManager {
         }
     }
 
-    private func totalBytes() -> Int {
+    func totalBytes() -> Int {
         CacheKind.allCases.reduce(0) { $0 + (kindTotals[$1] ?? 0) }
     }
 
@@ -293,7 +335,7 @@ public actor CacheManager {
         return bytes(for: kind)
     }
 
-    private nonisolated static func scanStoreBytes(in directory: URL) -> Int {
+    nonisolated static func scanStoreBytes(in directory: URL) -> Int {
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(
             at: directory,
@@ -309,133 +351,26 @@ public actor CacheManager {
     }
 
     private func addBytes(_ delta: Int, to kind: CacheKind) {
-        kindTotals[kind, default: 0] = max(0, (kindTotals[kind, default: 0]) + delta)
+        if totalsLoaded {
+            kindTotals[kind, default: 0] = max(0, (kindTotals[kind, default: 0]) + delta)
+        } else {
+            totalsGeneration &+= 1
+        }
     }
-}
 
-extension CacheManager {
-    private func ensureTotals() async {
-        guard !totalsLoaded else { return }
-        if let existing = totalsTask {
-            _ = await existing.value
+    func recomputeProtectedStreamsBytes() {
+        guard !protectedKeys.isEmpty else {
+            protectedStreamsBytes = 0
             return
         }
-        let directories = CacheKind.allCases.map { ($0, directory(for: $0)) }
-        let task = Task<[CacheKind: Int], Never> {
-            await withTaskGroup(of: (CacheKind, Int).self) { group in
-                for (kind, dir) in directories {
-                    group.addTask { (kind, Self.scanStoreBytes(in: dir)) }
-                }
-                var result: [CacheKind: Int] = [:]
-                for await (kind, count) in group {
-                    result[kind] = count
-                }
-                return result
+        let dir = directory(for: .streams)
+        var sum = 0
+        for key in protectedKeys {
+            let url = dir.appendingPathComponent(key)
+            if fileManager.fileExists(atPath: url.path) {
+                sum += fileSize(url)
             }
         }
-        totalsTask = task
-        let scanned = await task.value
-        totalsTask = nil
-        if !totalsLoaded {
-            kindTotals = scanned
-            totalsLoaded = true
-        }
-    }
-
-    private func evictIfNeeded() async {
-        await ensureTotals()
-        for kind in CacheKind.allCases {
-            if kind == .streams && streamsProtectedOnly { continue }
-            let limit = kindLimit(kind)
-            if (kindTotals[kind] ?? 0) > limit {
-                await evict(kind, toTarget: lowWaterTarget(for: limit))
-            }
-        }
-        if !totalProtectedOnly && totalBytes() > limits.maxTotalBytes {
-            await evict(totalTarget: lowWaterTarget(for: limits.maxTotalBytes))
-        }
-    }
-
-    private func lowWaterTarget(for limit: Int) -> Int {
-        guard limit > 0 else { return 0 }
-        return max(0, Int(Double(limit) * 0.85))
-    }
-
-    private func kindLimit(_ kind: CacheKind) -> Int {
-        switch kind {
-        case .covers: return limits.maxCoversBytes
-        case .streams: return limits.maxStreamsBytes
-        case .metadata: return limits.maxMetadataBytes
-        }
-    }
-
-    private struct CacheFileEntry {
-        let kind: CacheKind
-        let url: URL
-        let date: Date
-        let size: Int
-    }
-
-    private func files(in kind: CacheKind) -> [CacheFileEntry] {
-        let dir = directory(for: kind)
-        guard let urls = try? fileManager.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .fileSizeKey]
-        ) else { return [] }
-        return urls.compactMap { url in
-            guard let values = try? url.resourceValues(forKeys: [
-                .contentModificationDateKey, .isRegularFileKey, .fileSizeKey
-            ]), values.isRegularFile == true, let date = values.contentModificationDate else {
-                return nil
-            }
-            return CacheFileEntry(kind: kind, url: url, date: date, size: values.fileSize ?? 0)
-        }.sorted { $0.date < $1.date }
-    }
-
-    private func evictEntries(
-        _ entries: [CacheFileEntry],
-        toTarget target: Int
-    ) -> (remainingTotal: Int, removedByKind: [CacheKind: Int]) {
-        var total = entries.reduce(0) { $0 + $1.size }
-        guard total > target else { return (total, [:]) }
-        var removedByKind: [CacheKind: Int] = [:]
-        for entry in entries {
-            if total <= target { break }
-            if entry.kind == .streams && protectedKeys.contains(entry.url.lastPathComponent) {
-                continue
-            }
-            if (try? fileManager.removeItem(at: entry.url)) != nil {
-                total -= entry.size
-                removedByKind[entry.kind, default: 0] += entry.size
-            }
-        }
-        return (total, removedByKind)
-    }
-
-    private func evict(_ kind: CacheKind, toTarget target: Int) async {
-        let (total, removedByKind) = evictEntries(files(in: kind), toTarget: target)
-        kindTotals[kind] = max(0, total)
-        if kind == .streams && total > target && removedByKind.isEmpty {
-            streamsProtectedOnly = true
-        }
-    }
-
-    private func evict(totalTarget target: Int) async {
-        let all = CacheKind.allCases.flatMap { files(in: $0) }.sorted { $0.date < $1.date }
-        let (total, removedByKind) = evictEntries(all, toTarget: target)
-        for (kind, removed) in removedByKind {
-            kindTotals[kind] = max(0, (kindTotals[kind] ?? 0) - removed)
-        }
-        if total > target && removedByKind.isEmpty {
-            totalProtectedOnly = true
-        }
-    }
-
-    private func fileSize(_ url: URL) -> Int {
-        guard let attrs = try? fileManager.attributesOfItem(atPath: url.path),
-              let size = attrs[.size] as? NSNumber else {
-            return 0
-        }
-        return size.intValue
+        protectedStreamsBytes = sum
     }
 }

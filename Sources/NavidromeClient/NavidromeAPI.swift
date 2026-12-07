@@ -4,7 +4,7 @@ private struct NdLoginResponse: Decodable {
     let token: String
 }
 
-public struct NdPlaylist: Decodable {
+public struct NdPlaylist: Decodable, Sendable {
     public let id: String
     public let name: String?
     public let comment: String?
@@ -19,18 +19,20 @@ public struct NdPlaylist: Decodable {
     }
 }
 
-public indirect enum NDJSON: Codable, Hashable {
+public indirect enum NDJSON: Codable, Hashable, Sendable {
     case string(String)
     case number(Double)
     case bool(Bool)
     case object([String: NDJSON])
     case array([NDJSON])
+    case null
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        if let s = try? container.decode(String.self) { self = .string(s) }
-        else if let d = try? container.decode(Double.self) { self = .number(d) }
+        if container.decodeNil() { self = .null }
         else if let b = try? container.decode(Bool.self) { self = .bool(b) }
+        else if let s = try? container.decode(String.self) { self = .string(s) }
+        else if let d = try? container.decode(Double.self) { self = .number(d) }
         else if let arr = try? container.decode([NDJSON].self) { self = .array(arr) }
         else if let obj = try? container.decode([String: NDJSON].self) { self = .object(obj) }
         else { throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value") }
@@ -44,22 +46,24 @@ public indirect enum NDJSON: Codable, Hashable {
         case .bool(let b): try container.encode(b)
         case .object(let o): try container.encode(o)
         case .array(let a): try container.encode(a)
+        case .null: try container.encodeNil()
         }
     }
 }
 
-public final class NavidromeAPI {
+public final class NavidromeAPI: @unchecked Sendable {
     public let baseURL: URL
     let session: URLSession
+    private let ownsSession: Bool
     private let username: String
     private let password: String
 
     private let lock = NSLock()
     private var _token: String?
     private var _tokenGeneration: UInt64 = 0
-    private var _loginTask: Task<String, Error>?
-    private var _onHealthEvent: (@Sendable (TransportHealthEvent) -> Void)?
-    private var _isCircuitOpen: (@Sendable () -> Bool)?
+    private var _loginTask: (id: UUID, task: Task<(token: String, generation: UInt64), Error>)?
+    private let hooks = TransportHooks()
+    private let transport: HTTPTransport
 
     public var token: String? {
         lock.lock()
@@ -68,29 +72,13 @@ public final class NavidromeAPI {
     }
 
     public var onHealthEvent: (@Sendable (TransportHealthEvent) -> Void)? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _onHealthEvent
-        }
-        set {
-            lock.lock()
-            defer { lock.unlock() }
-            _onHealthEvent = newValue
-        }
+        get { hooks.onHealthEvent }
+        set { hooks.onHealthEvent = newValue }
     }
 
     public var isCircuitOpen: (@Sendable () -> Bool)? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _isCircuitOpen
-        }
-        set {
-            lock.lock()
-            defer { lock.unlock() }
-            _isCircuitOpen = newValue
-        }
+        get { hooks.isCircuitOpen }
+        set { hooks.isCircuitOpen = newValue }
     }
 
     public init(
@@ -101,72 +89,104 @@ public final class NavidromeAPI {
         userAgent: String = "Klopydrome/1.16.1"
     ) {
         self.baseURL = baseURL
+        self.ownsSession = session == nil
         self.username = username
         self.password = password
-        if let session {
-            self.session = session
-        } else {
-            let configuration = URLSessionConfiguration.default
-            configuration.timeoutIntervalForRequest = 15
-            configuration.waitsForConnectivity = false
-            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            configuration.urlCache = nil
-            configuration.httpAdditionalHeaders = ["User-Agent": userAgent]
-            self.session = URLSession(configuration: configuration)
+        let resolvedSession = session ?? TransportHooks.makeDefaultSession(userAgent: userAgent)
+        self.session = resolvedSession
+        self.transport = HTTPTransport(
+            session: resolvedSession,
+            hooks: hooks,
+            adapter: HTTPTransport.ErrorAdapter(
+                offlineError: { NavidromeAPIError.offline },
+                invalidResponseError: { NavidromeAPIError.invalidResponse },
+                httpError: { status, data in
+                    NavidromeAPIError.http(statusCode: status, message: NavidromeAPI.extractErrorMessage(from: data))
+                },
+                httpStatus: { error in
+                    if case NavidromeAPIError.http(let status, _) = error { return status }
+                    return nil
+                },
+                sanitizeError: { $0 }
+            )
+        )
+    }
+
+    deinit {
+        if ownsSession {
+            session.finishTasksAndInvalidate()
         }
     }
 
     public func login() async throws {
-        if token != nil { return }
-        if isCircuitOpen?() == true { throw NavidromeAPIError.offline }
-        let task = acquireLoginTask()
-        _ = try await task.value
+        _ = try await acquireTokenSnapshot()
     }
 
-    private func acquireLoginTask() -> Task<String, Error> {
+    private func acquireTokenSnapshot() async throws -> (token: String, generation: UInt64) {
+        if let existing = tokenSnapshot() { return existing }
+        if isCircuitOpen?() == true { throw NavidromeAPIError.offline }
+        let task = acquireLoginTask()
+        return try await task.value
+    }
+
+    private func acquireLoginTask() -> Task<(token: String, generation: UInt64), Error> {
         lock.lock()
         defer { lock.unlock() }
-        if let existing = _loginTask { return existing }
-        let task = Task<String, Error> { [self] in
-            defer { self.clearLoginTask() }
+        if let existing = _loginTask { return existing.task }
+        let taskID = UUID()
+        let task = Task<(token: String, generation: UInt64), Error> { [self] in
+            defer { self.clearLoginTask(id: taskID) }
             return try await self.performLogin()
         }
-        _loginTask = task
+        _loginTask = (taskID, task)
         return task
     }
 
-    private func clearLoginTask() {
+    private func clearLoginTask(id: UUID) {
         lock.lock()
-        _loginTask = nil
+        if _loginTask?.id == id {
+            _loginTask = nil
+        }
         lock.unlock()
     }
 
-    private func performLogin() async throws -> String {
-        if let existing = token { return existing }
+    private func performLogin() async throws -> (token: String, generation: UInt64) {
+        if let existing = tokenSnapshot() { return existing }
         var lastTransportError: Error?
         var sawAuthFailure = false
+        var sawNotFound = false
 
         for endpoint in ["auth/login", "api/authenticate"] {
+            if Task.isCancelled { throw CancellationError() }
             switch await attemptLogin(endpoint: endpoint) {
             case .succeeded(let freshToken):
-                setToken(freshToken)
+                let snapshot = completeLogin(with: freshToken)
                 onHealthEvent?(.success)
-                return freshToken
+                return snapshot
             case .authRejected:
                 sawAuthFailure = true
             case .transportFailed(let error):
                 lastTransportError = error
             case .notFound:
+                sawNotFound = true
                 continue
+            }
+            if sawAuthFailure || lastTransportError != nil {
+                break
             }
         }
 
         if let lastTransportError, !sawAuthFailure {
-            reportError(lastTransportError)
+            hooks.reportError(lastTransportError)
             throw lastTransportError
         }
+        if sawNotFound && !sawAuthFailure {
+            let error = NavidromeAPIError.http(statusCode: 404, message: nil)
+            hooks.reportError(error)
+            throw error
+        }
         let error = NavidromeAPIError.unauthorized
-        reportError(error)
+        hooks.reportError(error)
         throw error
     }
 
@@ -205,11 +225,12 @@ public final class NavidromeAPI {
         }
     }
 
-    private func setToken(_ newToken: String?) {
+    private func completeLogin(with newToken: String) -> (token: String, generation: UInt64) {
         lock.lock()
+        defer { lock.unlock() }
         _token = newToken
         _tokenGeneration &+= 1
-        lock.unlock()
+        return (newToken, _tokenGeneration)
     }
 
     private func tokenSnapshot() -> (token: String, generation: UInt64)? {
@@ -236,11 +257,32 @@ public final class NavidromeAPI {
         }
         lock.unlock()
     }
+}
 
-    private func reportError(_ error: Error) {
-        let kind = TransportErrorClassifier.classify(error)
-        guard kind != .cancelled else { return }
-        onHealthEvent?(.failure(kind, message: error.localizedDescription))
+private struct NdPlaylistPayload: Encodable {
+    let name: String?
+    let comment: String?
+    let isPublic: Bool?
+    let rules: NDJSON?
+
+    private enum CodingKeys: String, CodingKey {
+        case name, comment, rules
+        case isPublic = "public"
+    }
+}
+
+private struct NdSharePayload: Encodable {
+    let resourceIds: String
+    let description: String?
+    let expiresAt: String?
+    let downloadable: Bool
+}
+
+private struct NdMoveTrackPayload: Encodable {
+    let insertBefore: String
+
+    private enum CodingKeys: String, CodingKey {
+        case insertBefore = "insert_before"
     }
 }
 
@@ -249,64 +291,44 @@ extension NavidromeAPI {
         try await request(segments: ["api", "playlist", id], method: "GET")
     }
 
-    public func updatePlaylist(id: String, name: String? = nil, comment: String? = nil,
-                               isPublic: Bool? = nil, rules: NDJSON? = nil) async throws {
-        var body: [String: Any] = [:]
-        if let name { body["name"] = name }
-        if let comment { body["comment"] = comment }
-        if let isPublic { body["public"] = isPublic }
-        if let rules { body["rules"] = encodeAny(rules) }
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else {
+    private func encodeBody<T: Encodable>(_ payload: T) throws -> Data {
+        guard let data = try? JSONEncoder().encode(payload) else {
             throw NavidromeAPIError.invalidRequest
         }
+        return data
+    }
+
+    public func updatePlaylist(id: String, name: String? = nil, comment: String? = nil,
+                               isPublic: Bool? = nil, rules: NDJSON? = nil) async throws {
+        let data = try encodeBody(NdPlaylistPayload(name: name, comment: comment, isPublic: isPublic, rules: rules))
         _ = try await send(segments: ["api", "playlist", id], method: "PUT", body: data)
     }
 
     @discardableResult
     public func createPlaylist(name: String, comment: String? = nil,
                                isPublic: Bool? = nil, rules: NDJSON? = nil) async throws -> NdPlaylist {
-        var body: [String: Any] = ["name": name]
-        if let comment { body["comment"] = comment }
-        if let isPublic { body["public"] = isPublic }
-        if let rules { body["rules"] = encodeAny(rules) }
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else {
-            throw NavidromeAPIError.invalidRequest
-        }
+        let data = try encodeBody(NdPlaylistPayload(name: name, comment: comment, isPublic: isPublic, rules: rules))
         let (responseData, _) = try await send(segments: ["api", "playlist"], method: "POST", body: data)
         return try JSONDecoder().decode(NdPlaylist.self, from: responseData)
-    }
-
-    private func encodeAny(_ json: NDJSON) -> Any {
-        switch json {
-        case .string(let s): return s
-        case .number(let d): return d
-        case .bool(let b): return b
-        case .object(let o): return o.reduce(into: [String: Any]()) { $0[$1.key] = encodeAny($1.value) }
-        case .array(let a): return a.map(encodeAny)
-        }
     }
 
     @discardableResult
     public func createShare(resourceIds: [String], description: String? = nil,
                             expiresAt: Date? = nil, downloadable: Bool = false) async throws -> NdShare {
-        var body: [String: Any] = ["resourceIds": resourceIds.joined(separator: ",")]
-        if let description, !description.isEmpty { body["description"] = description }
-        if let expiresAt { body["expiresAt"] = navidromeShareDateFormatter.string(from: expiresAt) }
-        body["downloadable"] = downloadable
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else {
-            throw NavidromeAPIError.invalidRequest
-        }
-        let (responseData, _) = try await send(segments: ["api", "share"], method: "POST", body: data)
+        let payload = NdSharePayload(
+            resourceIds: resourceIds.joined(separator: ","),
+            description: (description?.isEmpty == false) ? description : nil,
+            expiresAt: expiresAt.map { $0.formatted(.iso8601) },
+            downloadable: downloadable
+        )
+        let (responseData, _) = try await send(segments: ["api", "share"], method: "POST", body: try encodeBody(payload))
         return try JSONDecoder().decode(NdShare.self, from: responseData)
     }
 
     public func movePlaylistTrack(playlistId: String, fromIndex: Int, toIndex: Int) async throws {
         let oneBasedFrom = fromIndex + 1
         let oneBasedTo = toIndex + 1
-        let body: [String: Any] = ["insert_before": "\(oneBasedTo)"]
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else {
-            throw NavidromeAPIError.invalidRequest
-        }
+        let data = try encodeBody(NdMoveTrackPayload(insertBefore: "\(oneBasedTo)"))
         _ = try await send(
             segments: ["api", "playlist", playlistId, "tracks", "\(oneBasedFrom)"],
             method: "PUT",
@@ -342,9 +364,7 @@ extension NavidromeAPI {
         contentType: String = "application/json",
         isRetry: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
-        if isCircuitOpen?() == true { throw NavidromeAPIError.offline }
-        try await login()
-        guard let snapshot = tokenSnapshot() else { throw NavidromeAPIError.unauthorized }
+        let snapshot = try await acquireTokenSnapshot()
         let url = buildURL(segments: segments)
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -353,34 +373,43 @@ extension NavidromeAPI {
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw NavidromeAPIError.invalidResponse
-            }
-            if http.statusCode == 401 && !isRetry {
-                invalidateToken(ifMatching: snapshot.generation)
-                return try await send(
-                    segments: segments,
-                    method: method,
-                    body: body,
-                    contentType: contentType,
-                    isRetry: true
-                )
-            }
-            if let rotated = http.value(forHTTPHeaderField: "x-nd-authorization"),
-               rotated.hasPrefix("Bearer ") {
-                rotateToken(String(rotated.dropFirst("Bearer ".count)), expectedGeneration: snapshot.generation)
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                let serverMessage = Self.extractErrorMessage(from: data)
-                throw NavidromeAPIError.http(statusCode: http.statusCode, message: serverMessage)
-            }
-            onHealthEvent?(.success)
-            return (data, http)
-        } catch {
-            reportError(error)
+        let options = HTTPTransport.RequestOptions(
+            maxAttempts: 2,
+            reportSuccess: false,
+            ignoredFailureStatuses: isRetry ? [] : [401]
+        )
+        let response = try await transport.send(request, options: options)
+        guard let http = response.httpResponse else {
+            throw NavidromeAPIError.invalidResponse
+        }
+        if http.statusCode == 401 && !isRetry {
+            invalidateToken(ifMatching: snapshot.generation)
+            return try await send(
+                segments: segments,
+                method: method,
+                body: body,
+                contentType: contentType,
+                isRetry: true
+            )
+        }
+        applyRotatedToken(from: http, expectedGeneration: snapshot.generation)
+        if TransportErrorClassifier.isProxyErrorHTML(response.data, contentType: response.contentType) {
+            let error = NavidromeAPIError.http(statusCode: 502, message: nil)
+            hooks.reportError(error)
             throw error
+        }
+        onHealthEvent?(.success)
+        return (response.data, http)
+    }
+
+    private func applyRotatedToken(from http: HTTPURLResponse, expectedGeneration: UInt64) {
+        guard let rotatedHeader = http.value(forHTTPHeaderField: "x-nd-authorization") else { return }
+        let trimmed = rotatedHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = trimmed.lowercased().hasPrefix("bearer ")
+            ? String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmed
+        if !stripped.isEmpty {
+            rotateToken(stripped, expectedGeneration: expectedGeneration)
         }
     }
 
@@ -414,7 +443,7 @@ extension NavidromeAPI {
     }
 }
 
-public struct NdShare: Decodable {
+public struct NdShare: Decodable, Sendable {
     public let id: String
     public let description: String?
     public let downloadable: Bool?
@@ -422,13 +451,7 @@ public struct NdShare: Decodable {
     public let contents: String?
 }
 
-let navidromeShareDateFormatter: ISO8601DateFormatter = {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime]
-    return formatter
-}()
-
-public enum NavidromeAPIError: LocalizedError {
+public enum NavidromeAPIError: LocalizedError, Sendable {
     case invalidRequest
     case invalidResponse
     case unauthorized

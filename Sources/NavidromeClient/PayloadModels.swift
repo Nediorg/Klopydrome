@@ -1,21 +1,21 @@
 import Foundation
 
-public struct AlbumList: Codable {
+public struct AlbumList: Codable, Sendable {
     public let album: [SubsonicAlbum]?
     public init(album: [SubsonicAlbum]? = nil) { self.album = album }
 }
 
-public struct SongListPayload: Codable {
+public struct SongListPayload: Codable, Sendable {
     public let song: [SubsonicSong]?
     public init(song: [SubsonicSong]? = nil) { self.song = song }
 }
 
-public struct GenresPayload: Codable {
+public struct GenresPayload: Codable, Sendable {
     public let genre: [Genre]?
     public init(genre: [Genre]? = nil) { self.genre = genre }
 }
 
-public struct SearchResultPayload: Codable {
+public struct SearchResultPayload: Codable, Sendable {
     public let artist: [Artist]?
     public let album: [SubsonicAlbum]?
     public let song: [SubsonicSong]?
@@ -26,7 +26,7 @@ public struct SearchResultPayload: Codable {
     }
 }
 
-public struct ArtistsPayload: Codable {
+public struct ArtistsPayload: Codable, Sendable {
     public let ignoredArticles: String?
     public let index: [ArtistIndex]?
     public init(ignoredArticles: String? = nil, index: [ArtistIndex]? = nil) {
@@ -35,12 +35,12 @@ public struct ArtistsPayload: Codable {
     }
 }
 
-public struct PlaylistsPayload: Codable {
+public struct PlaylistsPayload: Codable, Sendable {
     public let playlist: [PlaylistSummary]?
     public init(playlist: [PlaylistSummary]? = nil) { self.playlist = playlist }
 }
 
-public struct PlayQueuePayload: Codable {
+public struct PlayQueuePayload: Codable, Sendable {
     public let id: String?
     public let current: String?
     public let position: Int?
@@ -58,7 +58,7 @@ public struct PlayQueuePayload: Codable {
     }
 }
 
-public struct AlbumInfoPayload: Codable {
+public struct AlbumInfoPayload: Codable, Sendable {
     public let notes: String?
     public let lastFmUrl: String?
     public let musicBrainzId: String?
@@ -76,7 +76,7 @@ public struct AlbumInfoPayload: Codable {
     }
 }
 
-public struct ArtistInfoPayload: Codable, Hashable {
+public struct ArtistInfoPayload: Codable, Hashable, Sendable {
     public let biography: String?
     public let musicBrainzId: String?
     public let lastFmUrl: String?

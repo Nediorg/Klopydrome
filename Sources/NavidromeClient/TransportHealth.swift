@@ -14,6 +14,61 @@ public enum TransportHealthEvent: Equatable, Sendable {
     case failure(TransportFailureKind, message: String?)
 }
 
+final class TransportHooks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _onHealthEvent: (@Sendable (TransportHealthEvent) -> Void)?
+    private var _isCircuitOpen: (@Sendable () -> Bool)?
+
+    var onHealthEvent: (@Sendable (TransportHealthEvent) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onHealthEvent
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _onHealthEvent = newValue
+        }
+    }
+
+    var isCircuitOpen: (@Sendable () -> Bool)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _isCircuitOpen
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _isCircuitOpen = newValue
+        }
+    }
+
+    func reportError(_ error: Error) {
+        let kind = TransportErrorClassifier.classify(error)
+        guard kind != .cancelled else { return }
+        onHealthEvent?(.failure(kind, message: error.localizedDescription))
+    }
+
+    static func makeDefaultSession(
+        userAgent: String,
+        timeout: TimeInterval = 15,
+        resourceTimeout: TimeInterval? = nil
+    ) -> URLSession {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = timeout
+        if let resourceTimeout {
+            configuration.timeoutIntervalForResource = resourceTimeout
+        }
+        configuration.waitsForConnectivity = false
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        configuration.httpAdditionalHeaders = ["User-Agent": userAgent]
+        return URLSession(configuration: configuration)
+    }
+}
+
 public enum TransportErrorClassifier {
     public static func classify(_ error: Error) -> TransportFailureKind {
         if error is CancellationError {
@@ -36,15 +91,21 @@ public enum TransportErrorClassifier {
     }
 
     public static func isProxyErrorHTML(_ data: Data, contentType: String? = nil) -> Bool {
-        if let contentType, contentType.lowercased().contains("text/html") {
-            return true
-        }
-        guard !data.isEmpty else { return false }
-        let prefixData = data.prefix(256)
-        guard let prefix = String(data: prefixData, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() else {
+        let contentTypeIsHTML = contentType?.lowercased().contains("text/html") == true
+        guard !data.isEmpty else { return contentTypeIsHTML }
+        let prefixBytes = [UInt8](data.prefix(256))
+        guard let decoded = String(bytes: prefixBytes, encoding: .utf8)
+                ?? String(bytes: prefixBytes, encoding: .isoLatin1) else {
             return false
+        }
+        let prefix = decoded
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if prefix.hasPrefix("<?xml") || prefix.hasPrefix("<subsonic-response") {
+            return false
+        }
+        if contentTypeIsHTML {
+            return true
         }
         return prefix.hasPrefix("<!doctype html") ||
             prefix.hasPrefix("<html") ||
@@ -106,8 +167,10 @@ public enum TransportErrorClassifier {
 
     public static func classifyHTTPStatus(_ status: Int) -> TransportFailureKind {
         switch status {
-        case 401, 403:
+        case 401:
             return .authFailure
+        case 501, 505:
+            return .clientError
         case 500...599:
             return .serverError(status)
         default:

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct SubsonicResponse: Decodable {
+public struct SubsonicResponse: Decodable, Sendable {
     public let subsonicResponse: SubsonicEnvelope
 
     private enum CodingKeys: String, CodingKey {
@@ -8,7 +8,7 @@ public struct SubsonicResponse: Decodable {
     }
 }
 
-public struct SubsonicEnvelope: Decodable {
+public struct SubsonicEnvelope: Decodable, Sendable {
     public let status: String
     public let version: String?
     public let type: String?
@@ -40,19 +40,21 @@ public struct SubsonicEnvelope: Decodable {
     public let shares: SharesPayload?
     public let openSubsonicExtensions: [OpenSubsonicExtension]?
 
-    public final class SubsonicErrorPayload: Decodable {
+    public final class SubsonicErrorPayload: Decodable, Sendable {
         public let code: Int
-        public let message: String
-        public init(code: Int, message: String) {
+        public let message: String?
+        public let helpUrl: String?
+        public init(code: Int, message: String? = nil, helpUrl: String? = nil) {
             self.code = code
             self.message = message
+            self.helpUrl = helpUrl
         }
     }
 }
 
 // MARK: - Entities
 
-public struct Genre: Codable, Hashable, Identifiable {
+public struct Genre: Codable, Hashable, Identifiable, Sendable {
     public let value: String?
     public let songCount: Int?
     public let albumCount: Int?
@@ -64,7 +66,7 @@ public struct Genre: Codable, Hashable, Identifiable {
     }
 }
 
-public struct ArtistIndex: Codable, Hashable {
+public struct ArtistIndex: Codable, Hashable, Sendable {
     public let name: String
     public let artist: [Artist]?
     public init(name: String, artist: [Artist]? = nil) { self.name = name; self.artist = artist }
@@ -92,7 +94,7 @@ public struct Artist: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-public struct SubsonicAlbum: Codable, Hashable, Identifiable {
+public struct SubsonicAlbum: Codable, Hashable, Identifiable, Sendable {
     public let id: String
     public let parent: String?
     public let isDir: Bool?
@@ -334,7 +336,7 @@ public struct SubsonicReplayGain: Codable, Hashable, Sendable {
     }
 }
 
-public struct AlbumDetail: Codable, Hashable, Identifiable {
+public struct AlbumDetail: Codable, Hashable, Identifiable, Sendable {
     public let id: String
     public let name: String?
     public let artist: String?
@@ -407,7 +409,7 @@ public struct AlbumDetail: Codable, Hashable, Identifiable {
     }
 }
 
-public struct ArtistDetail: Codable, Hashable, Identifiable {
+public struct ArtistDetail: Codable, Hashable, Identifiable, Sendable {
     public let id: String
     public let name: String?
     public let coverArt: String?

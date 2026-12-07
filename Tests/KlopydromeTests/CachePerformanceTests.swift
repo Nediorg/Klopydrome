@@ -39,6 +39,47 @@ final class CachePerformanceTests: XCTestCase {
     }
 
     @MainActor
+    func testSongsCacheCompressesWithLZFSE() async throws {
+        let app = AppState()
+        let cache = CacheManager(rootURL: tempDir)
+        app.cache = cache
+        let song = SubsonicSong(id: "s1", title: "Song")
+        app.library.songs = [song]
+
+        await app.persistSongsToDisk()
+
+        let compressedURL = cache.fileURL(for: .metadata, key: "library_tab_songs.lzfse")
+        let legacyURL = cache.fileURL(for: .metadata, key: "library_tab_songs")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: compressedURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
+        let compressed = try Data(contentsOf: compressedURL)
+        let decoded = try JSONDecoder().decode(
+            [SubsonicSong].self,
+            from: (compressed as NSData).decompressed(using: .lzfse) as Data
+        )
+        XCTAssertEqual(decoded.map(\.id), [song.id])
+
+        app.library.songs = []
+        app.library.songsLoaded = false
+        await app.restoreCachedSongsIfNeeded()
+        XCTAssertEqual(app.library.songs.map(\.id), [song.id])
+    }
+
+    @MainActor
+    func testCorruptCompressedSongsCacheFallsBackToLegacy() async throws {
+        let app = AppState()
+        let cache = CacheManager(rootURL: tempDir)
+        app.cache = cache
+        let song = SubsonicSong(id: "s1", title: "Song")
+        _ = try await cache.write(data: JSONEncoder().encode([song]), to: .metadata, key: "library_tab_songs")
+        _ = try await cache.write(data: Data("corrupt".utf8), to: .metadata, key: "library_tab_songs.lzfse")
+
+        await app.restoreCachedSongsIfNeeded()
+
+        XCTAssertEqual(app.library.songs.map(\.id), [song.id])
+    }
+
+    @MainActor
     func testApplyCacheLimitsResyncsCachedStreamKeysAfterEviction() async throws {
         let app = AppState()
         let cache = CacheManager(rootURL: tempDir)
@@ -65,6 +106,7 @@ final class CachePerformanceTests: XCTestCase {
         let coverID = "ql-lazy-\(UUID().uuidString)"
         let tempURL = CoverArtStore.tempCoversDirectory.appendingPathComponent("cover-\(coverID).jpg")
         try? FileManager.default.removeItem(at: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let view = QuickLookCover.NSQuickLookView()
         view.coverArt = coverID

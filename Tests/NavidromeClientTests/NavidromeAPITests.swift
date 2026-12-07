@@ -42,6 +42,45 @@ final class NavidromeAPITests: XCTestCase {
         XCTAssertEqual(api.token, "rotated-jwt-token")
     }
 
+    func testRawJWTRotationHeaderAndNullNDJSONDecoding() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockAPIURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let api = NavidromeAPI(
+            baseURL: URL(string: "http://mock.navidrome.test")!,
+            username: "admin",
+            password: "password",
+            session: session
+        )
+        var loginCount = 0
+        MockAPIURLProtocol.requestHandler = { [weak self] request in
+            guard let self, let url = request.url else { throw MockAPIURLProtocol.MockError.badURL }
+            if url.path.hasSuffix("/auth/login") {
+                return self.handleLoginRequest(url: url, count: &loginCount)
+            }
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: [
+                    "Content-Type": "application/json",
+                    "x-nd-authorization": "eyJraw-rotated-jwt"
+                ]
+            )!
+            let body = #"{"id":"pl-2","name":"Null Rules","rules":{"all":[{"is":{"loved":true}}],"sort":null}}"#
+            return (response, Data(body.utf8))
+        }
+
+        let playlist = try await api.getPlaylist(id: "pl-2")
+        XCTAssertEqual(playlist.id, "pl-2")
+        XCTAssertEqual(api.token, "eyJraw-rotated-jwt")
+        if case .object(let rules) = playlist.rules {
+            XCTAssertEqual(rules["sort"], .null)
+        } else {
+            XCTFail("Expected decoded rules object")
+        }
+    }
+
     func testMovePlaylistTrackUsesOneBasedNavidromeIndices() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockAPIURLProtocol.self]

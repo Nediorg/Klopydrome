@@ -30,7 +30,7 @@ public extension SubsonicClient {
     func getArtist(id: String) async throws -> ArtistDetail {
         let params = [URLQueryItem(name: "id", value: id)]
         guard let artist = try await requestEnvelope(endpoint: "getArtist", params: params).artist else {
-            throw SubsonicError.server(code: 50, message: "Artist not found")
+            throw SubsonicError.server(code: 70, message: "Artist not found")
         }
         return artist
     }
@@ -73,7 +73,7 @@ public extension SubsonicClient {
     func getAlbum(id: String) async throws -> AlbumDetail {
         let params = [URLQueryItem(name: "id", value: id)]
         guard let album = try await requestEnvelope(endpoint: "getAlbum", params: params).album else {
-            throw SubsonicError.server(code: 50, message: "Album not found")
+            throw SubsonicError.server(code: 70, message: "Album not found")
         }
         return album
     }
@@ -161,17 +161,28 @@ public extension SubsonicClient {
             URLQueryItem(name: "submission", value: submission ? "true" : "false"),
         ]
         if let time {
-            params.append(URLQueryItem(name: "time", value: String(Int64((time.timeIntervalSince1970 * 1000).rounded()))))
+            let millis = (time.timeIntervalSince1970 * 1000).rounded()
+            if millis.isFinite {
+                let clamped = max(0, min(millis, Double(Int64.max)))
+                params.append(URLQueryItem(name: "time", value: String(Int64(clamped))))
+            }
         }
-        _ = try await requestEnvelope(endpoint: "scrobble", params: params)
+        _ = try await requestEnvelope(endpoint: "scrobble", params: params, maxAttempts: 1)
     }
 
     func getPlaylists() async throws -> [PlaylistSummary] {
         try await requestEnvelope(endpoint: "getPlaylists").playlists?.playlist ?? []
     }
 
+    func getPlaylist(id: String) async throws -> PlaylistDetail? {
+        try await requestEnvelope(
+            endpoint: "getPlaylist",
+            params: [URLQueryItem(name: "id", value: id)]
+        ).playlist
+    }
+
     func getPlaylistChunked(id: String, chunkSize: Int = 200) -> AsyncThrowingStream<PlaylistChunk, Error> {
-        AsyncThrowingStream(bufferingPolicy: .bufferingOldest(16)) { continuation in
+        AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
             let task = Task {
                 do {
                     let data = try await requestData(
@@ -199,10 +210,11 @@ public extension SubsonicClient {
                     continuation.yield(.header(header))
 
                     let allEntries = playlist.entry ?? []
+                    let safeChunkSize = max(1, chunkSize)
                     var offset = 0
                     while offset < allEntries.count {
                         try Task.checkCancellation()
-                        let end = min(offset + chunkSize, allEntries.count)
+                        let end = min(offset + safeChunkSize, allEntries.count)
                         let slice = Array(allEntries[offset..<end])
                         continuation.yield(.songs(slice))
                         offset = end
@@ -244,12 +256,12 @@ public extension SubsonicClient {
 
     func deletePlaylist(id: String) async throws {
         let params = [URLQueryItem(name: "id", value: id)]
-        _ = try await requestEnvelope(endpoint: "deletePlaylist", params: params)
+        _ = try await requestEnvelope(endpoint: "deletePlaylist", params: params, maxAttempts: 1)
     }
 
     func getLyricsBySongId(id: String, enhanced: Bool? = nil) async throws -> [LyricsEntry] {
         var params = [URLQueryItem(name: "id", value: id)]
-        let sendEnhanced = enhanced ?? (supportsExtension("songLyrics", version: 2) || !supportsExtension("songLyrics", version: 1))
+        let sendEnhanced = enhanced ?? supportsExtension("songLyrics", version: 2)
         if sendEnhanced {
             params.append(URLQueryItem(name: "enhanced", value: "true"))
         }
@@ -269,7 +281,10 @@ public extension SubsonicClient {
     func savePlayQueue(songIds: [String], currentId: String? = nil, position: Double? = nil) async throws {
         var params: [URLQueryItem] = songIds.map { URLQueryItem(name: "id", value: $0) }
         if let currentId { params.append(URLQueryItem(name: "current", value: currentId)) }
-        if let position { params.append(URLQueryItem(name: "position", value: String(Int(position)))) }
+        if let position, position.isFinite {
+            let clamped = max(0, min(position, Double(Int64.max)))
+            params.append(URLQueryItem(name: "position", value: String(Int64(clamped))))
+        }
         try await requestFormOrGetEnvelope(endpoint: "savePlayQueue", params: params)
     }
 
@@ -279,7 +294,7 @@ public extension SubsonicClient {
 
     func coverArtURL(id: String, size: Int? = nil) -> URL? {
         var params = [URLQueryItem(name: "id", value: id)]
-        if let size { params.append(URLQueryItem(name: "size", value: String(size))) }
+        if let size, size > 0 { params.append(URLQueryItem(name: "size", value: String(size))) }
         return try? buildURL(endpoint: "getCoverArt", params: params, json: false)
     }
 
@@ -324,7 +339,7 @@ public extension SubsonicClient {
 
     @discardableResult
     func startScan() async throws -> ScanStatus {
-        let envelope = try await requestEnvelope(endpoint: "startScan")
+        let envelope = try await requestEnvelope(endpoint: "startScan", maxAttempts: 1)
         guard let status = envelope.scanStatus else {
             throw SubsonicError.server(code: 0, message: "Missing scanStatus")
         }
@@ -338,7 +353,7 @@ public extension SubsonicClient {
 
     func deleteShare(id: String) async throws {
         let params = [URLQueryItem(name: "id", value: id)]
-        _ = try await requestEnvelope(endpoint: "deleteShare", params: params)
+        _ = try await requestEnvelope(endpoint: "deleteShare", params: params, maxAttempts: 1)
     }
 }
 

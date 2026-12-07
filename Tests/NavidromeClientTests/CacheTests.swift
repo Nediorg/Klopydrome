@@ -148,6 +148,21 @@ final class CacheTests: XCTestCase {
         XCTAssertTrue(hasOffline, "Protected offline file must survive eviction even if older")
     }
 
+    func testClearPreservingProtectedStreamsKeepsOfflineFiles() async throws {
+        await cache.setProtectedKeys(["offline.flac"])
+        try await cache.write(data: Data(repeating: 1, count: 256), to: .streams, key: "offline.flac")
+        try await cache.write(data: Data(repeating: 2, count: 128), to: .streams, key: "temp.mp3")
+
+        await cache.clear(kind: .streams, preservingProtected: true)
+
+        let hasOffline = await cache.hasFile(for: .streams, key: "offline.flac")
+        let hasTemp = await cache.hasFile(for: .streams, key: "temp.mp3")
+        let remainingBytes = await cache.bytesAsync(for: .streams)
+        XCTAssertTrue(hasOffline)
+        XCTAssertFalse(hasTemp)
+        XCTAssertEqual(remainingBytes, 256)
+    }
+
     func testSetLimitsTriggersImmediateEviction() async throws {
         let large = CacheLimits(maxTotalBytes: 10_000, maxCoversBytes: 10_000,
                                 maxStreamsBytes: 10_000, maxMetadataBytes: 10_000)
@@ -163,5 +178,80 @@ final class CacheTests: XCTestCase {
         let hasOld = await cache.hasFile(for: .streams, key: "old.mp3")
         XCTAssertTrue(hasNew)
         XCTAssertFalse(hasOld, "setLimits must immediately evict over-limit files")
+    }
+
+    func testProtectedStreamsExceedingTotalLimitDoNotEvictNewCoversOrMetadata() async throws {
+        let small = CacheLimits(maxTotalBytes: 300, maxCoversBytes: 300,
+                                maxStreamsBytes: 300, maxMetadataBytes: 300)
+        await cache.setLimits(small)
+        await cache.setProtectedKeys(["offline1.flac", "offline2.flac"])
+
+        try await cache.write(data: Data(repeating: 1, count: 400), to: .streams, key: "offline1.flac")
+        try await cache.write(data: Data(repeating: 2, count: 400), to: .streams, key: "offline2.flac")
+        try await cache.write(data: Data(repeating: 3, count: 100), to: .covers, key: "cover-600.img")
+        try await cache.write(data: Data(repeating: 4, count: 100), to: .metadata, key: "lyrics_1")
+
+        let hasCover = await cache.hasFile(for: .covers, key: "cover-600.img")
+        let hasMetadata = await cache.hasFile(for: .metadata, key: "lyrics_1")
+        let hasOffline1 = await cache.hasFile(for: .streams, key: "offline1.flac")
+        XCTAssertTrue(hasCover)
+        XCTAssertTrue(hasMetadata)
+        XCTAssertTrue(hasOffline1)
+    }
+
+    func testSanitizeCapsFilenameAt255UTF8BytesAndPreventsTraversal() {
+        let longKey = String(repeating: "ж", count: 200) + ".flac"
+        let url = cache.fileURL(for: .streams, key: longKey)
+        XCTAssertLessThanOrEqual(url.lastPathComponent.utf8.count, 255)
+        XCTAssertEqual(url.pathExtension, "flac")
+
+        let traversalRoot = CacheManager.root(forServer: "..")
+        XCTAssertNotEqual(traversalRoot.lastPathComponent, "..")
+        XCTAssertTrue(traversalRoot.path.contains("NavidromeSwift"))
+    }
+
+    func testConcurrentEnsureTotalsDoesNotLivelock() async throws {
+        let streamsDir = cache.directory(for: .streams)
+        try FileManager.default.createDirectory(at: streamsDir, withIntermediateDirectories: true)
+        for index in 0..<8 {
+            let fileURL = streamsDir.appendingPathComponent("track-\(index).flac")
+            try Data(repeating: UInt8(index), count: 1024).write(to: fileURL)
+        }
+
+        let freshCache = CacheManager(rootURL: tempDir)
+        let results = await withTaskGroup(of: Int.self) { group in
+            for _ in 0..<16 {
+                group.addTask {
+                    await freshCache.bytesAsync(for: .streams)
+                }
+            }
+            var totals: [Int] = []
+            for await value in group {
+                totals.append(value)
+            }
+            return totals
+        }
+
+        XCTAssertEqual(results.count, 16)
+        XCTAssertTrue(results.allSatisfy { $0 == 8 * 1024 })
+    }
+
+    func testSanitizeLongMultiByteExtCapsAt255AndAddProtectedKeysPreservesProtection() async throws {
+        let longMultiByteExtKey = "track." + String(repeating: "ж", count: 20)
+        let url = cache.fileURL(for: .streams, key: longMultiByteExtKey)
+        XCTAssertLessThanOrEqual(url.lastPathComponent.utf8.count, 255)
+
+        let small = CacheLimits(maxTotalBytes: 300, maxCoversBytes: 300,
+                                maxStreamsBytes: 300, maxMetadataBytes: 300)
+        await cache.setLimits(small)
+        await cache.addProtectedKeys(["p1.flac"])
+        await cache.addProtectedKeys(["p1.flac"])
+        try await cache.write(data: Data(repeating: 1, count: 400), to: .streams, key: "p1.flac")
+        try await cache.write(data: Data(repeating: 2, count: 100), to: .covers, key: "c-keep.img")
+
+        let hasProtected = await cache.hasFile(for: .streams, key: "p1.flac")
+        let hasCover = await cache.hasFile(for: .covers, key: "c-keep.img")
+        XCTAssertTrue(hasProtected)
+        XCTAssertTrue(hasCover)
     }
 }

@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import NavidromeClient
 
@@ -18,6 +19,8 @@ final class TransportHealthTests: XCTestCase {
         XCTAssertEqual(TransportErrorClassifier.classify(SubsonicError.http(status: 502)), .serverError(502))
         XCTAssertEqual(TransportErrorClassifier.classify(SubsonicError.http(status: 503)), .serverError(503))
         XCTAssertEqual(TransportErrorClassifier.classify(SubsonicError.http(status: 404)), .clientError)
+        XCTAssertEqual(TransportErrorClassifier.classify(SubsonicError.http(status: 403)), .clientError)
+        XCTAssertEqual(TransportErrorClassifier.classify(SubsonicError.http(status: 501)), .clientError)
         XCTAssertEqual(TransportErrorClassifier.classify(SubsonicError.http(status: 401)), .authFailure)
         XCTAssertEqual(TransportErrorClassifier.classify(SubsonicError.server(code: 40, message: "Wrong password")), .authFailure)
         XCTAssertEqual(TransportErrorClassifier.classify(SubsonicError.server(code: 44, message: "Invalid API key")), .authFailure)
@@ -163,6 +166,94 @@ final class TransportHealthTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
         XCTAssertEqual(hitsAfterOpen, 0)
+    }
+
+    func testIsProxyErrorHTMLRejectsSubsonicXMLResponses() {
+        let xml = Data(#"<?xml version="1.0" encoding="UTF-8"?><subsonic-response status="failed"><error code="40" message="Bad auth"/></subsonic-response>"#.utf8)
+        XCTAssertFalse(TransportErrorClassifier.isProxyErrorHTML(xml, contentType: "application/xml"))
+        XCTAssertFalse(TransportErrorClassifier.isProxyErrorHTML(Data(#"<subsonic-response status="ok"/>"#.utf8)))
+        XCTAssertFalse(TransportErrorClassifier.isProxyErrorHTML(xml, contentType: "text/html"))
+    }
+
+    func testNavidromeAPIDoesNotRetryNonIdempotentPOSTOn502AndRetriesGET() async throws {
+        let session = makeMockSession()
+        let api = NavidromeAPI(
+            baseURL: URL(string: "http://mock.navidrome.test")!,
+            username: "user",
+            password: "secret",
+            session: session
+        )
+
+        var playlistAttempts = 0
+        var getAttempts = 0
+        HealthMockURLProtocol.requestHandler = { request in
+            let url = request.url!
+            if url.path.hasSuffix("/auth/login") {
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (resp, Data(#"{"token":"tok"}"#.utf8))
+            }
+            if request.httpMethod == "POST" {
+                playlistAttempts += 1
+                let resp = HTTPURLResponse(url: url, statusCode: 502, httpVersion: nil, headerFields: nil)!
+                return (resp, Data("Bad Gateway".utf8))
+            }
+            getAttempts += 1
+            if getAttempts == 1 {
+                let resp = HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)!
+                return (resp, Data("Service Unavailable".utf8))
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, Data(#"{"id":"pl-9","name":"Recovered"}"#.utf8))
+        }
+
+        do {
+            _ = try await api.createPlaylist(name: "OnceOnly")
+            XCTFail("Expected HTTP 502 on POST")
+        } catch NavidromeAPIError.http(let status, _) {
+            XCTAssertEqual(status, 502)
+        }
+        XCTAssertEqual(playlistAttempts, 1)
+
+        let playlist = try await api.getPlaylist(id: "pl-9")
+        XCTAssertEqual(playlist.id, "pl-9")
+        XCTAssertEqual(getAttempts, 2)
+    }
+
+    func testNavidromeAPIProxyHTMLDoesNotEmitHealthSuccess() async throws {
+        let session = makeMockSession()
+        let api = NavidromeAPI(
+            baseURL: URL(string: "http://mock.navidrome.test")!,
+            username: "user",
+            password: "secret",
+            session: session
+        )
+        let events = OSAllocatedUnfairLock(initialState: [TransportHealthEvent]())
+        api.onHealthEvent = { event in
+            events.withLock { $0.append(event) }
+        }
+
+        HealthMockURLProtocol.requestHandler = { request in
+            let url = request.url!
+            if url.path.hasSuffix("/auth/login") {
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (resp, Data(#"{"token":"tok"}"#.utf8))
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"])!
+            return (resp, Data("<!DOCTYPE html><html><body>502</body></html>".utf8))
+        }
+
+        try await api.login()
+        events.withLock { $0.removeAll() }
+
+        do {
+            _ = try await api.getPlaylist(id: "pl-html")
+            XCTFail("Expected 502 proxy HTML error")
+        } catch NavidromeAPIError.http(let status, _) {
+            XCTAssertEqual(status, 502)
+        }
+        let recorded = events.withLock { $0 }
+        XCTAssertFalse(recorded.contains(.success))
+        XCTAssertEqual(recorded, [.failure(.serverError(502), message: NavidromeAPIError.http(statusCode: 502, message: nil).localizedDescription)])
     }
 
     private func makeMockSession() -> URLSession {

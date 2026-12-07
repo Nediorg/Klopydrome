@@ -77,6 +77,20 @@ final class URLBuildingTests: XCTestCase {
         let url = try client.buildURL(endpoint: "ping", params: [], json: true)
         XCTAssertTrue(url.path.hasPrefix("/navidrome/rest/ping"))
     }
+
+    func testQueryEscapesPlusAndSemicolonForGoServer() throws {
+        let client = makeClient(username: "alice+music@example.com")
+        let url = try client.buildURL(
+            endpoint: "getSongsByGenre",
+            params: [URLQueryItem(name: "genre", value: "Drum + Bass;Electro")],
+            json: true
+        )
+        let rawQuery = try XCTUnwrap(url.query)
+        XCTAssertTrue(rawQuery.contains("u=alice%2Bmusic@example.com") || rawQuery.contains("u=alice%2Bmusic%40example.com"))
+        XCTAssertTrue(rawQuery.contains("genre=Drum%20%2B%20Bass%3BElectro"))
+        XCTAssertFalse(rawQuery.contains("+"))
+        XCTAssertFalse(rawQuery.contains(";"))
+    }
 }
 
 extension SubsonicClient {

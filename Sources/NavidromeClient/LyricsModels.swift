@@ -1,6 +1,6 @@
 import Foundation
 
-public struct LyricsResult: Codable {
+public struct LyricsResult: Codable, Sendable {
     public let artist: String?
     public let title: String?
     public let value: String?
@@ -11,13 +11,13 @@ public struct LyricsResult: Codable {
     }
 }
 
-public struct SyncedLine: Codable, Hashable {
+public struct SyncedLine: Codable, Hashable, Sendable {
     public let start: Double?
     public let value: String?
     public init(start: Double? = nil, value: String? = nil) { self.start = start; self.value = value }
 }
 
-public struct LyricsCue: Codable, Hashable {
+public struct LyricsCue: Codable, Hashable, Sendable {
     public let start: Double?
     public let end: Double?
     public let byteStart: Int?
@@ -45,7 +45,7 @@ public struct LyricsAgent: Codable, Hashable, Sendable {
     }
 }
 
-public struct LyricsCueLine: Codable, Hashable {
+public struct LyricsCueLine: Codable, Hashable, Sendable {
     public let index: Int?
     public let start: Double?
     public let end: Double?
@@ -63,7 +63,7 @@ public struct LyricsCueLine: Codable, Hashable {
     }
 }
 
-public struct LyricsEntry: Codable {
+public struct LyricsEntry: Codable, Sendable {
     public let artist: String?
     public let title: String?
     public let synced: Bool?
@@ -94,7 +94,7 @@ public struct LyricsEntry: Codable {
     }
 }
 
-public struct LyricsListResult: Codable {
+public struct LyricsListResult: Codable, Sendable {
     public let structuredLyrics: [LyricsEntry]?
     public let lyrics: [LyricsEntry]?
     public init(structuredLyrics: [LyricsEntry]? = nil, lyrics: [LyricsEntry]? = nil) {
