@@ -3,14 +3,14 @@ import NavidromeClient
 @testable import Klopydrome
 
 @MainActor
-final class AutomixTests: XCTestCase {
+final class PlaybackLoudnessTests: XCTestCase {
 
     // MARK: - Loudness & ReplayGain
 
     func testMPVOptionsUseTrackGainAndDefaultPreamp() {
-        let options = Dictionary(uniqueKeysWithValues: AutomixLoudness.mpvOptions(
+        let options = Dictionary(uniqueKeysWithValues: PlaybackLoudness.mpvOptions(
             replayGainMode: .track,
-            preampDB: AutomixLoudness.defaultPreampDB,
+            preampDB: PlaybackLoudness.defaultPreampDB,
             silenceTrimMode: .off
         ))
         XCTAssertEqual(options["replaygain"], "track")
@@ -21,7 +21,7 @@ final class AutomixTests: XCTestCase {
     }
 
     func testMPVOptionsHonorAlbumModeAndPreamp() {
-        let options = Dictionary(uniqueKeysWithValues: AutomixLoudness.mpvOptions(
+        let options = Dictionary(uniqueKeysWithValues: PlaybackLoudness.mpvOptions(
             replayGainMode: .album,
             preampDB: -3.5,
             silenceTrimMode: .off
@@ -33,7 +33,7 @@ final class AutomixTests: XCTestCase {
     }
 
     func testMPVOptionsDisableGainOmitsClip() {
-        let options = Dictionary(uniqueKeysWithValues: AutomixLoudness.mpvOptions(
+        let options = Dictionary(uniqueKeysWithValues: PlaybackLoudness.mpvOptions(
             replayGainMode: .off,
             preampDB: 0,
             silenceTrimMode: .off
@@ -44,13 +44,13 @@ final class AutomixTests: XCTestCase {
     }
 
     func testPreampClampsToSupportedRange() {
-        XCTAssertEqual(AutomixLoudness.clampPreamp(20), 12)
-        XCTAssertEqual(AutomixLoudness.clampPreamp(-20), -12)
-        XCTAssertEqual(AutomixLoudness.clampPreamp(-3), -3)
+        XCTAssertEqual(PlaybackLoudness.clampPreamp(20), 12)
+        XCTAssertEqual(PlaybackLoudness.clampPreamp(-20), -12)
+        XCTAssertEqual(PlaybackLoudness.clampPreamp(-3), -3)
     }
 
     func testMPVOptionsAttachSilenceTrimFilter() {
-        let options = Dictionary(uniqueKeysWithValues: AutomixLoudness.mpvOptions(
+        let options = Dictionary(uniqueKeysWithValues: PlaybackLoudness.mpvOptions(
             replayGainMode: .track,
             preampDB: -3,
             silenceTrimMode: .strong
@@ -157,22 +157,22 @@ final class AutomixTests: XCTestCase {
         )
 
         // Off mode always gives 0
-        XCTAssertEqual(AutomixLoudness.fallbackGainDB(mode: .off, preampDB: 2.0, replayGain: rg), 0)
+        XCTAssertEqual(PlaybackLoudness.fallbackGainDB(mode: .off, preampDB: 2.0, replayGain: rg), 0)
 
         // Track mode: -6.5 + 1.0 = -5.5
-        let trackGain = AutomixLoudness.fallbackGainDB(mode: .track, preampDB: 1.0, replayGain: rg)
+        let trackGain = PlaybackLoudness.fallbackGainDB(mode: .track, preampDB: 1.0, replayGain: rg)
         XCTAssertNotNil(trackGain)
         XCTAssertEqual(trackGain!, -5.5, accuracy: 0.01)
 
         // Album mode: -7.2 + 0.0 = -7.2
-        let albumGain = AutomixLoudness.fallbackGainDB(mode: .album, preampDB: 0.0, replayGain: rg)
+        let albumGain = PlaybackLoudness.fallbackGainDB(mode: .album, preampDB: 0.0, replayGain: rg)
         XCTAssertNotNil(albumGain)
         XCTAssertEqual(albumGain!, -7.2, accuracy: 0.01)
 
         // Peak limiting test: high positive gain limited so peak doesn't clip
         let highGain = SubsonicReplayGain(trackGain: 15.0, albumGain: 15.0, trackPeak: 0.5, albumPeak: 0.5)
         // With peak 0.5, max allowable gain = -20 * log10(0.5) = +6.02 dB
-        let limited = AutomixLoudness.fallbackGainDB(mode: .track, preampDB: 0, replayGain: highGain)
+        let limited = PlaybackLoudness.fallbackGainDB(mode: .track, preampDB: 0, replayGain: highGain)
         XCTAssertNotNil(limited)
         XCTAssertLessThanOrEqual(limited!, 6.03)
     }

@@ -3,7 +3,7 @@ import NavidromeClient
 @testable import Klopydrome
 
 @MainActor
-final class AutomixPreloaderLifecycleTests: XCTestCase {
+final class PreloaderLifecycleTests: XCTestCase {
 
     private func mockSong(_ id: String) -> SubsonicSong {
         SubsonicSong(id: id, title: id, duration: 180)

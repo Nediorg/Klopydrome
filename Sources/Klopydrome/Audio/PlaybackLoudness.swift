@@ -25,13 +25,14 @@ enum ReplayGainMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum AutomixLoudness {
+enum PlaybackLoudness {
     static let defaultPreampDB: Float = 0
 
     static let preampRange: ClosedRange<Float> = -12 ... 12
 
     static func clampPreamp(_ preampDB: Float) -> Float {
-        min(preampRange.upperBound, max(preampRange.lowerBound, preampDB))
+        guard preampDB.isFinite else { return defaultPreampDB }
+        return min(preampRange.upperBound, max(preampRange.lowerBound, preampDB))
     }
 
     static func formatDecibels(_ decibels: Float) -> String {
@@ -82,12 +83,15 @@ enum AutomixLoudness {
             return 0
         }
 
-        guard let rawGain else { return nil }
+        guard let rawGain, rawGain.isFinite else { return nil }
         var gain = Float(rawGain) + clampPreamp(preampDB)
-        if let peak, peak > 0 {
+        if let peak, peak.isFinite, peak > 0 {
             let maxGain = Float(-20.0 * log10(peak))
-            gain = min(gain, maxGain)
+            if maxGain.isFinite {
+                gain = min(gain, maxGain)
+            }
         }
+        guard gain.isFinite else { return nil }
         return min(24.0, max(-60.0, gain))
     }
 }
@@ -121,7 +125,7 @@ enum SilenceTrimMode: String, Codable, CaseIterable, Identifiable {
 
 extension Player {
     func configureReplayGain(mode: ReplayGainMode, preampDB: Float) {
-        let safePreamp = AutomixLoudness.clampPreamp(preampDB)
+        let safePreamp = PlaybackLoudness.clampPreamp(preampDB)
         replayGainMode = mode
         replayGainPreampDB = safePreamp
         mpvEngine.replayGainMode = mode
@@ -134,5 +138,19 @@ extension Player {
         silenceTrimMode = mode
         mpvEngine.silenceTrimMode = mode
         crossfadeEngine?.silenceTrimMode = mode
+    }
+
+    func configureAudioOutput(deviceUID: String?, exclusiveMode: Bool) {
+        let normalizedUID = deviceUID?.isEmpty == false ? deviceUID : nil
+        if exclusiveMode {
+            cancelCrossfade()
+        }
+        audioOutputDeviceUID = normalizedUID
+        audioExclusiveMode = exclusiveMode
+        mpvEngine.audioOutputDeviceUID = normalizedUID
+        mpvEngine.audioExclusiveMode = exclusiveMode
+        crossfadeEngine?.audioOutputDeviceUID = normalizedUID
+        crossfadeEngine?.audioExclusiveMode = exclusiveMode
+        avPlayer?.audioOutputDeviceUniqueID = normalizedUID
     }
 }
