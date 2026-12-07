@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import NavidromeClient
 
@@ -27,10 +28,10 @@ enum QueryTree {
     }
 
     static func pruneEmpty(in root: QueryNode) {
-        root.children.removeAll { $0.isGroup && $0.children.isEmpty }
         for child in root.children where child.isGroup {
             pruneEmpty(in: child)
         }
+        root.children.removeAll { $0.isGroup && $0.children.isEmpty }
     }
 
     static func remove(_ id: UUID, in root: QueryNode) {
@@ -42,6 +43,7 @@ enum QueryTree {
     static func move(nodeID: UUID, intoGroup groupID: UUID, at index: Int, root: QueryNode) -> Bool {
         guard let source = node(nodeID, in: root),
               let target = node(groupID, in: root),
+              target.isGroup,
               let loc = locate(nodeID, in: root) else { return false }
         if source.isGroup, isAncestor(source, of: target) { return false }
 
@@ -51,7 +53,8 @@ enum QueryTree {
             dest -= 1
         }
         loc.parent.children.remove(at: loc.index)
-        target.children.insert(source, at: dest)
+        let clampedDest = min(max(dest, 0), target.children.count)
+        target.children.insert(source, at: clampedDest)
         pruneEmpty(in: root)
         return true
     }
@@ -62,26 +65,59 @@ enum QueryTree {
 final class QueryEditorModel: ObservableObject {
     @Published var root: QueryNode
     @Published var insertion: (groupID: UUID, index: Int)?
+    private var nodeCancellables: Set<AnyCancellable> = []
 
     init(root: QueryNode) {
         self.root = root
+        rebindObservers()
+    }
+
+    func reset(root: QueryNode) {
+        self.root = root
+        self.insertion = nil
+        rebindObservers()
+    }
+
+    private func rebindObservers() {
+        nodeCancellables.removeAll()
+        observe(root)
+    }
+
+    private func observe(_ node: QueryNode) {
+        node.didMutate.sink { [weak self] structureChanged in
+            guard let self else { return }
+            if structureChanged {
+                self.rebindObservers()
+            }
+            self.objectWillChange.send()
+        }.store(in: &nodeCancellables)
+        for child in node.children {
+            observe(child)
+        }
     }
 
     @discardableResult
     func move(nodeID: UUID, intoGroup groupID: UUID, at index: Int) -> Bool {
         let moved = QueryTree.move(nodeID: nodeID, intoGroup: groupID, at: index, root: root)
-        if moved { objectWillChange.send() }
+        if moved {
+            rebindObservers()
+            objectWillChange.send()
+        }
         return moved
     }
 
     func remove(_ id: UUID) {
         QueryTree.remove(id, in: root)
+        rebindObservers()
+        objectWillChange.send()
     }
 
     func duplicate(_ id: UUID) {
         guard let loc = QueryTree.locate(id, in: root) else { return }
         let copy = QueryNode(style: loc.parent.children[loc.index])
         loc.parent.children.insert(copy, at: loc.index + 1)
+        rebindObservers()
+        objectWillChange.send()
     }
 
     func offer(_ groupID: UUID, _ index: Int) {
@@ -107,7 +143,7 @@ final class QueryEditorModel: ObservableObject {
 struct GroupRecursiveView: View {
     @ObservedObject var group: QueryNode
     var root: QueryNode
-    var model: QueryEditorModel
+    @ObservedObject var model: QueryEditorModel
     var depth: Int = 0
 
     @State private var isDropTarget = false
@@ -200,7 +236,7 @@ struct GroupRecursiveView: View {
     private var addRow: some View {
         HStack(spacing: 10) {
             addAction(Label("Rule".localized, systemImage: "plus"), help: "Add Rule".localized) { addRule() }
-            addAction(Label("Group".localized, systemImage: "plus.square.stack"),
+            addAction(Label("Group".localized, systemImage: "plus.square.on.square"),
                       help: "Add Nested Group".localized) { addGroup() }
             Spacer()
         }

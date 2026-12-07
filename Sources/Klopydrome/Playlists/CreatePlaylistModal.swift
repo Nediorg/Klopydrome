@@ -16,6 +16,7 @@ struct CreatePlaylistModal: View {
     @State var isPublic = false
     @State var selectedCover = 1
     @State var visibleIndex: Int? = 1
+    @State var userSelectedCover = false
     var activeVisibleIndex: Int { visibleIndex ?? selectedIndex }
     @State var creating = false
     @State var customImage: NSImage?
@@ -24,6 +25,7 @@ struct CreatePlaylistModal: View {
     @State var selectedPhotoItem: PhotosPickerItem?
     @State var isCarouselHovered = false
     @State var hoveredCoverIndex: Int?
+    @State var errorMessage: String?
     @FocusState var nameFocused: Bool
     @FocusState var descriptionFocused: Bool
 
@@ -93,6 +95,14 @@ struct CreatePlaylistModal: View {
                     publicToggle
                 }
                 .padding(.horizontal, 20)
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                }
             }
             .padding(.top, 20)
             .padding(.bottom, 16)
@@ -100,6 +110,11 @@ struct CreatePlaylistModal: View {
             Divider()
 
             HStack(spacing: 10) {
+                if creating {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+
                 Button("Cancel".localized, role: .cancel) { dismissSelf() }
                     .keyboardShortcut(.cancelAction)
 
@@ -109,7 +124,7 @@ struct CreatePlaylistModal: View {
                     create()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!canCreate || creating)
+                .disabled(!canSave)
                 .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 20)
@@ -129,6 +144,7 @@ struct CreatePlaylistModal: View {
     }
 
     var canCreate: Bool { !trimmedName.isEmpty }
+    var canSave: Bool { canCreate && !creating && (!isEditing || app.allowsNetworkRequests) }
 
     private var titleField: some View {
         TextField("Playlist Name".localized, text: $name)
@@ -186,32 +202,38 @@ struct CreatePlaylistModal: View {
     }
 
     private func handlePickedFile(_ result: Result<URL, Error>) {
-        guard case .success(let url) = result,
-              let data = try? Data(contentsOf: url),
-              let img = NSImage(data: data) else { return }
-        let cropped = img.squareCropped()
-        withAnimation(.easeInOut(duration: 0.25)) {
-            customImage = cropped
-            selectedCover = 0
-            visibleIndex = 0
+        guard case .success(let url) = result else { return }
+        Task {
+            let cropped = await Task.detached(priority: .userInitiated) {
+                guard let data = try? Data(contentsOf: url),
+                      let img = NSImage(data: data) else { return nil as NSImage? }
+                return img.squareCropped()
+            }.value
+            guard let cropped else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                customImage = cropped
+                userSelectedCover = true
+                selectedCover = 0
+                visibleIndex = 0
+            }
         }
     }
 
     private func handlePickedPhoto(_ item: PhotosPickerItem?) {
         guard let item else { return }
         Task {
-            if let data = try? await item.loadTransferable(type: Data.self),
-               let img = NSImage(data: data) {
-                let cropped = img.squareCropped()
-                await MainActor.run {
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        customImage = cropped
-                        selectedCover = 0
-                        visibleIndex = 0
-                    }
-                    selectedPhotoItem = nil
-                }
+            guard let data = try? await item.loadTransferable(type: Data.self) else { return }
+            let cropped = await Task.detached(priority: .userInitiated) {
+                NSImage(data: data)?.squareCropped()
+            }.value
+            guard let cropped else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                customImage = cropped
+                userSelectedCover = true
+                selectedCover = 0
+                visibleIndex = 0
             }
+            selectedPhotoItem = nil
         }
     }
 
@@ -219,47 +241,71 @@ struct CreatePlaylistModal: View {
         RoundedRectangle(cornerRadius: 10, style: .continuous)
             .fill(Color.primary.opacity(0.06))
     }
+}
 
-    private func create() {
-        guard canCreate else { return }
-        guard app.confirmOfflineAction() else { return }
+private extension CreatePlaylistModal {
+    func create() {
+        guard canSave else { return }
+        errorMessage = nil
         creating = true
         Task {
-            var playlistId: String?
-            if isEditing, let existing {
-                playlistId = existing.id
-                try? await app.client?.updatePlaylist(
-                    id: existing.id,
-                    name: trimmedName,
-                    comment: description,
-                    isPublic: isPublic
-                )
-            } else {
-                let created = await app.createPlaylist(
-                    name: trimmedName,
-                    songs: songs,
-                    comment: description,
-                    isPublic: isPublic
-                )
-                playlistId = created?.id
+            defer { creating = false }
+            do {
+                guard let playlistId = try await savePlaylistMetadata() else { return }
+                let uploadedCover = await uploadCoverIfNeeded(for: playlistId)
+                await finishPlaylistSave(existing: existing, uploadedCover: uploadedCover)
+                onSaved?()
+                dismissSelf()
+            } catch {
+                errorMessage = error.localizedDescription
             }
-            if let playlistId, let coverData = await selectedCoverPNG(),
-               let navidrome = app.navidrome,
-               (try? await navidrome.uploadPlaylistCover(playlistId: playlistId, imageData: coverData)) != nil {
-                CoverArtStore.shared.clearMemoryCache()
-                await app.cache?.removeFile(for: .covers, key: playlistId)
-                await app.cache?.removeFile(for: .covers, key: "pl-\(playlistId)")
+        }
+    }
+
+    func savePlaylistMetadata() async throws -> String? {
+        if let existing {
+            guard let client = app.client, app.allowsNetworkRequests else {
+                throw SubsonicError.offline
             }
-            if isEditing, let existing {
-                app.invalidatePlaylistDetail(for: existing.id)
-                await app.refreshPlaylists()
-                let target = app.library.playlists.first(where: { $0.id == existing.id })
-                    ?? PlaylistSummary(id: existing.id, name: trimmedName, comment: description, isPublic: isPublic)
-                await app.reloadPlaylist(target)
-            }
-            onSaved?()
-            creating = false
-            dismissSelf()
+            try await client.updatePlaylist(
+                id: existing.id,
+                name: trimmedName,
+                comment: description,
+                isPublic: isPublic
+            )
+            return existing.id
+        }
+        let created = try await app.createPlaylist(
+            name: trimmedName,
+            songs: songs,
+            comment: description,
+            isPublic: isPublic
+        )
+        return created?.id
+    }
+
+    func uploadCoverIfNeeded(for playlistId: String) async -> Bool {
+        let shouldUploadCover = !isEditing || userSelectedCover
+        guard shouldUploadCover, app.allowsNetworkRequests,
+              let coverData = await selectedCoverPNG(),
+              let navidrome = app.navidrome,
+              (try? await navidrome.uploadPlaylistCover(playlistId: playlistId, imageData: coverData)) != nil else {
+            return false
+        }
+        CoverArtStore.shared.clearMemoryCache()
+        await clearCachedPlaylistCovers(playlistId: playlistId, existingCoverArt: existing?.coverArt)
+        return true
+    }
+
+    func finishPlaylistSave(existing: PlaylistSummary?, uploadedCover: Bool) async {
+        if let existing {
+            app.invalidatePlaylistDetail(for: existing.id)
+            await app.refreshPlaylists()
+            let target = app.library.playlists.first(where: { $0.id == existing.id })
+                ?? PlaylistSummary(id: existing.id, name: trimmedName, comment: description, isPublic: isPublic)
+            await app.reloadPlaylist(target)
+        } else if uploadedCover {
+            await app.refreshPlaylists()
         }
     }
 
@@ -273,14 +319,28 @@ struct CreatePlaylistModal: View {
 
     func selectedCoverPNG() async -> Data? {
         if selectedIndex == 0 {
-            if let customImage {
-                return await MainActor.run { customImage.pngData() }
-            }
-            return nil
+            guard let customImage else { return nil }
+            return await Task.detached(priority: .userInitiated) {
+                customImage.pngData()
+            }.value
         }
         if let preset = selectedPreset {
-            return await MainActor.run { preset.pngData(title: name) }
+            return await preset.pngData(title: name)
         }
         return nil
+    }
+
+    func clearCachedPlaylistCovers(playlistId: String, existingCoverArt: String?) async {
+        guard let cache = app.cache else { return }
+        var ids = Set([playlistId, "pl-\(playlistId)"])
+        if let existingCoverArt, !existingCoverArt.isEmpty {
+            ids.insert(existingCoverArt)
+        }
+        for coverID in ids {
+            await cache.removeFile(for: .covers, key: coverID)
+            for size in CoverResolution.diskFallbackSizes {
+                await cache.removeFile(for: .covers, key: CacheManager.coverKey(coverArt: coverID, size: size))
+            }
+        }
     }
 }

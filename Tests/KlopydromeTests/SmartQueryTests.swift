@@ -4,95 +4,6 @@ import NavidromeClient
 
 final class SmartQueryTests: XCTestCase {
 
-    private func song(id: String = "s1",
-                      artist: String? = "Artist One",
-                      album: String? = nil,
-                      title: String? = "Track One",
-                      genre: String? = "rock",
-                      duration: Int? = 200,
-                      year: Int? = 2005,
-                      playCount: Int? = 10,
-                      userRating: Int? = 3,
-                      starred: String? = nil) -> SubsonicSong {
-        SubsonicSong(id: id, title: title, album: album, artist: artist, year: year,
-                     genre: genre, duration: duration, playCount: playCount,
-                     starred: starred, userRating: userRating)
-    }
-
-    // MARK: Rules
-
-    func testContainsRuleMatchesCaseInsensitive() {
-        let rule = QueryExpr(rule: .contains, field: "artist", value: .string("artist one"))
-        XCTAssertTrue(rule.matches(song()))
-    }
-
-    func testContainsRuleNoMatch() {
-        let rule = QueryExpr(rule: .contains, field: "artist", value: .string("other artist"))
-        XCTAssertFalse(rule.matches(song()))
-    }
-
-    func testNumericRule() {
-        let gt = QueryExpr(rule: .gt, field: "duration", value: .number(150))
-        XCTAssertTrue(gt.matches(song()))
-        let gte = QueryExpr(rule: .gte, field: "duration", value: .number(200))
-        XCTAssertTrue(gte.matches(song()))
-        let lt = QueryExpr(rule: .lt, field: "duration", value: .number(100))
-        XCTAssertFalse(lt.matches(song()))
-    }
-
-    func testEmptyRuleNeverMatches() {
-        let blank = QueryExpr(rule: .contains, field: "artist", value: .string(""))
-        XCTAssertFalse(blank.matches(song()))
-        let whitespace = QueryExpr(rule: .contains, field: "artist", value: .string("   "))
-        XCTAssertFalse(whitespace.matches(song()))
-    }
-
-    func testMissingFieldNeverMatches() {
-        let rule = QueryExpr(rule: .is, field: "album", value: .string("Some Album"))
-        XCTAssertFalse(rule.matches(song(album: nil)))
-    }
-
-    // MARK: Starred
-
-    func testStarredRuleMatchesWhenFavorited() {
-        let rule = QueryExpr(rule: .is, field: "starred", value: .number(1))
-        XCTAssertTrue(rule.matches(song(starred: "2024-01-01T00:00:00Z")))
-        XCTAssertFalse(rule.matches(song(starred: nil)))
-    }
-
-    func testStarredRuleMatchesWhenNotFavorited() {
-        let rule = QueryExpr(rule: .is, field: "starred", value: .number(0))
-        XCTAssertTrue(rule.matches(song(starred: nil)))
-        XCTAssertFalse(rule.matches(song(starred: "2024-01-01T00:00:00Z")))
-    }
-
-    // MARK: Groups
-
-    func testEmptyGroupNeverMatches() {
-        let group = QueryExpr(group: .all, children: [])
-        XCTAssertFalse(group.matches(song()))
-        let any = QueryExpr(group: .any, children: [])
-        XCTAssertFalse(any.matches(song()))
-    }
-
-    func testAllGroupMatchesEveryRule() {
-        let group = QueryExpr(group: .all, children: [
-            QueryExpr(rule: .contains, field: "genre", value: .string("rock")),
-            QueryExpr(rule: .gte, field: "year", value: .number(2000)),
-        ])
-        XCTAssertTrue(group.matches(song()))
-        XCTAssertFalse(group.matches(song(year: 1999)))
-    }
-
-    func testAnyGroupMatchesOneRule() {
-        let group = QueryExpr(group: .any, children: [
-            QueryExpr(rule: .contains, field: "genre", value: .string("pop")),
-            QueryExpr(rule: .gte, field: "playCount", value: .number(5)),
-        ])
-        XCTAssertTrue(group.matches(song(playCount: 10)))
-        XCTAssertFalse(group.matches(song(genre: "classical", playCount: 1)))
-    }
-
     // MARK: JSON round-trip
 
     func testDSLDecodesFromServerForm() throws {
@@ -137,26 +48,6 @@ final class SmartQueryTests: XCTestCase {
         XCTAssertEqual(SmartSort(json: "-random"), .random)
         // Multi-field sorts aren't a single picker field; they stay verbatim.
         XCTAssertNil(SmartSort(json: "-year,title"))
-    }
-
-    // MARK: Engine helpers
-
-    func testGenreHintSingleValue() throws {
-        let query = try JSONDecoder().decode(SmartQuery.self, from: Data(
-            #"{"all":[{"is":{"genre":"rock"}},{"contains":{"artist":"x"}}]}"#.utf8))
-        XCTAssertEqual(SmartQueryMath.genreHint(query), "rock")
-    }
-
-    func testGenreHintAmbiguousReturnsNil() throws {
-        let query = try JSONDecoder().decode(SmartQuery.self, from: Data(
-            #"{"any":[{"is":{"genre":"rock"}},{"is":{"genre":"pop"}}]}"#.utf8))
-        XCTAssertNil(SmartQueryMath.genreHint(query))
-    }
-
-    func testSortRandomShufflesPool() {
-        let songs = (0..<20).map { song(id: "s\($0)", playCount: $0) }
-        let sorted = SmartQueryMath.sort(songs, sort: "playCount", shuffle: false)
-        XCTAssertEqual(sorted.map(\.playCount), Array(0..<20))
     }
 
     func testJSONValueEmpty() {
@@ -206,38 +97,6 @@ final class SmartQueryTests: XCTestCase {
         XCTAssertEqual(reparsed.order, "desc")
     }
 
-    // MARK: Engine — sort + window
-
-    func testMultiFieldSortWithDirections() {
-        let songs = [
-            song(id: "s0", year: 2005, userRating: 1),
-            song(id: "s1", year: 2005, userRating: 5),
-            song(id: "s2", year: 2001, userRating: 4)
-        ]
-        let sorted = SmartQueryMath.sort(songs, sort: "-year,rating", shuffle: false)
-        // Year descending; within a year rating ascending.
-        XCTAssertEqual(sorted.map(\.id), ["s0", "s1", "s2"])
-    }
-
-    func testGlobalOrderReversesEveryField() {
-        let songs = [
-            song(id: "s0", year: 2005, userRating: 1),
-            song(id: "s1", year: 2005, userRating: 5),
-            song(id: "s2", year: 2001, userRating: 4)
-        ]
-        let sorted = SmartQueryMath.sort(songs, sort: "year,rating", order: "desc", shuffle: false)
-        // Everyone reversed: year ascending per field, then rating descending.
-        XCTAssertEqual(sorted.map(\.id), ["s1", "s0", "s2"])
-    }
-
-    func testWindowAppliesOffsetWithNilLimit() {
-        let songs = (0..<10).map { song(id: "s\($0)") }
-        XCTAssertEqual(SmartQueryMath.window(songs, offset: nil, limit: nil).count, 10)
-        XCTAssertEqual(SmartQueryMath.window(songs, offset: 4, limit: 3).map(\.id), ["s4", "s5", "s6"])
-        XCTAssertEqual(SmartQueryMath.window(songs, offset: 8, limit: nil).map(\.id).last, "s9")
-        XCTAssertEqual(SmartQueryMath.window(songs, offset: 8, limit: nil).count, 2)
-    }
-
     // MARK: - Visual Tree Fixture Round-Trip
 
     func testVisualTreeFixtureRoundTripsNativeEditorContract() throws {
@@ -249,7 +108,7 @@ final class SmartQueryTests: XCTestCase {
             {"any": [
               {"is": {"vendorMood": "immersive"}},
               {"all": [
-                {"gte": {"playcount": 3}},
+                {"gt": {"playcount": 3}},
                 {"contains": {"genre": "electronic"}}
               ]}
             ]}
@@ -295,5 +154,27 @@ final class SmartQueryTests: XCTestCase {
         XCTAssertEqual(reencoded.sort, "-year,title")
         XCTAssertEqual(reencoded.order, "desc")
         XCTAssertEqual(reencoded.limit, 25)
+    }
+
+    func testBooleanQueryValueRoundTripsAsTrueJSONBool() throws {
+        let json = #"{"all":[{"is":{"loved":true}},{"isMissing":{"lyrics":false}}],"name":"Favorites","comment":"Auto","public":true}"#
+        let query = try JSONDecoder().decode(SmartQuery.self, from: Data(json.utf8))
+        let root = QueryNode(query: query)
+
+        XCTAssertEqual(root.children[0].rule?.value.bool, true)
+        XCTAssertEqual(root.children[1].rule?.value.bool, false)
+
+        let reencoded = SmartQuery(root: root.mapExpr())
+        XCTAssertEqual(reencoded.root.children[0].value, .bool(true))
+        XCTAssertEqual(reencoded.root.children[1].value, .bool(false))
+    }
+
+    func testExplicitStatusFieldAndCaseInsensitiveDSL() {
+        XCTAssertEqual(QueryField(dsl: "explicitStatus"), .explicitStatus)
+        XCTAssertEqual(QueryField(dsl: "EXPLICITSTATUS"), .explicitStatus)
+        XCTAssertEqual(QueryField.explicitStatus.style, .string)
+        XCTAssertEqual(QueryField(dsl: "PlayCount"), .playCount)
+        XCTAssertFalse(QueryField.editableCases.contains(.random))
+        XCTAssertFalse(QueryField.editableCases.contains(.custom))
     }
 }

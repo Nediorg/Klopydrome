@@ -58,24 +58,17 @@ extension PlaylistDetailView {
     }
 
     func actionRow(_ detail: PlaylistDetail) -> some View {
-        HStack(spacing: 10) {
-            ActionPill(
-                title: "Play".localized,
-                systemImage: "play.fill",
-                filled: true
-            ) {
+        let disabled = isPreparingPlayback || (app.isOfflineSession && playableSongs.isEmpty)
+        return HStack(spacing: 10) {
+            ActionPill(title: "Play".localized, systemImage: "play.fill", filled: true) {
                 Task { await startPlayback(shuffled: false) }
             }
-            .disabled(isPreparingPlayback || (app.isOfflineSession && playableSongs.isEmpty))
+            .disabled(disabled)
 
-            ActionPill(
-                title: "Shuffle".localized,
-                systemImage: "shuffle",
-                filled: true
-            ) {
+            ActionPill(title: "Shuffle".localized, systemImage: "shuffle", filled: true) {
                 Task { await startPlayback(shuffled: true) }
             }
-            .disabled(isPreparingPlayback || (app.isOfflineSession && playableSongs.isEmpty))
+            .disabled(disabled)
 
             Spacer()
             HStack(spacing: 8) {
@@ -110,17 +103,40 @@ extension PlaylistDetailView {
         }
     }
 
-    func computeFeaturedArtists() -> [PlaylistFeaturedArtist] {
-        Self.featuredArtists(from: rows, library: app.library)
+    var playableSongs: [SubsonicSong] {
+        app.playableSongs(rows)
+    }
+
+    func scheduleFeaturedArtistsRebuild() {
+        featuredArtistsTask?.cancel()
+        featuredArtistsGeneration &+= 1
+        let generation = featuredArtistsGeneration
+        let rowsSnapshot = rows
+        let catalogSnapshot = SongCollaborators.ArtistLookupSnapshot(library: app.library)
+        featuredArtistsTask = Task.detached(priority: .utility) {
+            let computed = Self.featuredArtists(from: rowsSnapshot, snapshot: catalogSnapshot)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard !Task.isCancelled, featuredArtistsGeneration == generation else { return }
+                cachedFeaturedArtists = computed
+            }
+        }
     }
 
     static func featuredArtists(
         from songs: [SubsonicSong],
         library: LibraryCache
     ) -> [PlaylistFeaturedArtist] {
+        featuredArtists(from: songs, snapshot: SongCollaborators.ArtistLookupSnapshot(library: library))
+    }
+
+    nonisolated static func featuredArtists(
+        from songs: [SubsonicSong],
+        snapshot: SongCollaborators.ArtistLookupSnapshot
+    ) -> [PlaylistFeaturedArtist] {
         var counts: [String: (id: String, name: String, coverArt: String?, count: Int)] = [:]
         for song in songs {
-            let collaborators = SongCollaborators.parse(from: song, library: library)
+            let collaborators = SongCollaborators.parse(from: song, snapshot: snapshot)
             for artist in collaborators {
                 let name = artist.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !name.isEmpty else { continue }
@@ -148,21 +164,17 @@ extension PlaylistDetailView {
         VStack(alignment: .leading, spacing: 14) {
             Text("Featured Artists".localized)
                 .font(.title3.weight(.bold))
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 20) {
-                    ForEach(cachedFeaturedArtists.prefix(20)) { featured in
-                        ArtistTile(
-                            artist: Artist(id: featured.id, name: featured.name, coverArt: featured.coverArt),
-                            size: 88,
-                            coverArt: featured.coverArt
-                        )
-                    }
+            HorizontalShelf(spacing: 20) {
+                ForEach(cachedFeaturedArtists.prefix(20)) { featured in
+                    ArtistTile(
+                        artist: Artist(id: featured.id, name: featured.name, coverArt: featured.coverArt),
+                        size: 88,
+                        coverArt: featured.coverArt
+                    )
                 }
-                .padding(.vertical, 4)
             }
+            .padding(.vertical, 4)
         }
-        .padding(.top, 24)
         .padding(.bottom, 16)
     }
 
@@ -173,7 +185,39 @@ extension PlaylistDetailView {
         return fromIndex < clampedTo ? clampedTo - 1 : clampedTo
     }
 
+    func playlistDragItem(at localPoint: NSPoint, boundsHeight: CGFloat) -> (label: String, payload: TrackDragPayload)? {
+        let topY = boundsHeight - localPoint.y
+        let rowIndex = Int(floor(topY / 46.0))
+        guard topY >= 0, rowIndex >= 0, rowIndex < cachedAllIdentifiedSongs.count else { return nil }
+        let item = cachedAllIdentifiedSongs[rowIndex]
+        if selection.isSelected(item.id) {
+            let targets = selection.selectedItems(from: cachedAllIdentifiedSongs)
+            if targets.count > 1 {
+                let label = "\(targets.count) \(Pluralized.song(targets.count))"
+                let payload = TrackDragPayload(
+                    kind: .playlistTracks(
+                        playlistID: currentDetail.id,
+                        indices: targets.map(\.playlistIndex),
+                        songIDs: targets.map(\.song.id)
+                    )
+                )
+                return (label, payload)
+            }
+        }
+        let info = app.exportInfo(for: item.song)
+        let payload = TrackDragPayload.playlistTrack(
+            playlistID: currentDetail.id,
+            index: item.playlistIndex,
+            songID: item.song.id,
+            exportInfo: info
+        )
+        return (item.song.displayTitle, payload)
+    }
+
     func handlePlaylistReorder(_ payload: TrackDragPayload, toIndex: Int) {
+        if case .playlistTracks(let pID, _, _) = payload.kind, pID == currentDetail.id {
+            return
+        }
         if case .playlistTrack(let pID, let fromIndex, _) = payload.kind, pID == currentDetail.id {
             guard var currentState = app.playlistLoadStates[currentDetail.id] else { return }
             let originalSongs = currentState.songs
@@ -188,6 +232,9 @@ extension PlaylistDetailView {
             updatedSongs.insert(song, at: destination)
             currentState.songs = updatedSongs
             app.playlistLoadStates[currentDetail.id] = currentState
+            reorderSequence &+= 1
+            let sequence = reorderSequence
+            let epoch = app.activeSessionEpoch
 
             Task {
                 do {
@@ -197,6 +244,7 @@ extension PlaylistDetailView {
                         toIndex: destination
                     )
                 } catch {
+                    guard app.activeSessionEpoch == epoch, reorderSequence == sequence else { return }
                     if var revertState = app.playlistLoadStates[currentDetail.id] {
                         revertState.songs = originalSongs
                         app.playlistLoadStates[currentDetail.id] = revertState
@@ -214,112 +262,4 @@ extension PlaylistDetailView {
             await app.addSongsCheckingDuplicates(songs, to: targetPlaylist)
         }
     }
-}
-
-struct PlaylistRowReorderModifier: ViewModifier {
-    let isEnabled: Bool
-    let onDrop: (TrackDragPayload) -> Void
-
-    @State private var isTargeted = false
-
-    func body(content: Content) -> some View {
-        if isEnabled {
-            content
-                .dropDestination(for: TrackDragPayload.self) { items, _ in
-                    guard let payload = items.first else { return false }
-                    onDrop(payload)
-                    return true
-                } isTargeted: { targeted in
-                    isTargeted = targeted
-                }
-                .overlay(alignment: .top) {
-                    if isTargeted {
-                        Rectangle()
-                            .fill(AMColor.accent)
-                            .frame(height: 2)
-                            .padding(.horizontal, 4)
-                    }
-                }
-        } else {
-            content
-        }
-    }
-}
-
-struct PlaylistCommentModal: View {
-    let title: String
-    let comment: String
-    let onDismiss: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top) {
-                Text(title)
-                    .font(.title3.bold())
-                    .lineLimit(2)
-                Spacer()
-                Button {
-                    onDismiss()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 18))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("Close".localized)
-                .accessibilityLabel("Close".localized)
-            }
-
-            ScrollView {
-                Text(comment)
-                    .font(.body)
-                    .foregroundStyle(Color.primary)
-                    .lineSpacing(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-            }
-            .frame(maxHeight: 260)
-
-            HStack {
-                Spacer()
-                Button("Close".localized) {
-                    onDismiss()
-                }
-                .keyboardShortcut(.cancelAction)
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(20)
-        .frame(width: 420)
-    }
-}
-
-enum PlaylistTrackSort: String, CaseIterable, Identifiable {
-    case playlistOrder = "Playlist Order"
-    case title = "Title"
-    case artist = "Artist"
-    case album = "Album"
-    case duration = "Duration"
-    case rating = "Rating"
-    case playCount = "Plays"
-    case added = "Date Added"
-
-    var id: String { rawValue }
-
-    var label: String { rawValue }
-}
-
-struct PlaylistIndexedSong: Identifiable {
-    let displayIndex: Int
-    let playlistIndex: Int
-    let song: SubsonicSong
-    let id: String
-}
-
-struct PlaylistFeaturedArtist: Identifiable {
-    let id: String
-    let name: String
-    let coverArt: String?
-    let trackCount: Int
 }

@@ -55,24 +55,25 @@ final class ServerSmartPlaylistTests: XCTestCase {
     }
 
     @MainActor
-    func testEquivalentJSONKeepsExistingRuleTree() throws {
+    func testQueryEditorModelForwardsChildRuleAndGroupMutations() throws {
         let json = #"{"all":[{"gt":{"duration":180}}],"sort":"title"}"#
         let query = try JSONDecoder().decode(SmartQuery.self, from: Data(json.utf8))
-        let editor = SmartPlaylistEditorView()
-        editor.model = QueryEditorModel(root: QueryNode(query: query))
-        editor.limitText = query.limit.map(String.init) ?? ""
-        editor.apply(query.sort)
-        editor.jsonText = """
-        {
-          "all": [{"gt": {"duration": 180}}],
-          "sort": "title"
-        }
-        """
-        let originalModel = editor.model
+        let model = QueryEditorModel(root: QueryNode(query: query))
+        var notifications = 0
+        let cancellable = model.objectWillChange.sink { notifications += 1 }
+        defer { cancellable.cancel() }
 
-        editor.readFromJSONIfValid()
+        XCTAssertEqual(model.ruleCount(), 1)
+        model.root.children[0].kind = .rule(QueryRule(field: .duration, op: .gt, value: .init(number: 240)))
+        XCTAssertEqual(notifications, 1)
 
-        XCTAssertTrue(editor.model === originalModel)
+        model.root.children.append(QueryNode(.rule(.empty)))
+        XCTAssertEqual(model.ruleCount(), 2)
+        XCTAssertGreaterThanOrEqual(notifications, 2)
+
+        model.root.children[1].kind = .rule(QueryRule(field: .loved, op: .is, value: .init(bool: true)))
+        XCTAssertGreaterThanOrEqual(notifications, 3)
+        XCTAssertEqual(model.root.mapExpr().children[1].value, .bool(true))
     }
 
     @MainActor
@@ -92,12 +93,7 @@ final class ServerSmartPlaylistTests: XCTestCase {
         let baseURL = try XCTUnwrap(URL(string: "https://navidrome.test"))
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [SmartPlaylistURLProtocol.self]
-        let api = NavidromeAPI(
-            baseURL: baseURL,
-            username: "user",
-            password: "password",
-            session: URLSession(configuration: configuration)
-        )
+        let api = NavidromeAPI(baseURL: baseURL, username: "user", password: "password", session: URLSession(configuration: configuration))
         let app = AppState()
         app.navidrome = api
 
@@ -134,25 +130,44 @@ final class ServerSmartPlaylistTests: XCTestCase {
     }
 
     @MainActor
-    func testCachedLibraryRepoUsesLocalSongsWithoutNetwork() async throws {
-        let dummyConfig = SubsonicConfig(
-            baseURL: URL(string: "http://127.0.0.1:65534")!,
-            username: "u",
-            password: "p"
-        )
-        let client = SubsonicClient(config: dummyConfig)
-        let local = [
-            SubsonicSong(id: "loc-1", title: "Track One", artist: "Artist A", duration: 200),
-            SubsonicSong(id: "loc-2", title: "Track Two", artist: "Artist B", duration: 150)
-        ]
-        let repo = CachedLibraryRepo(
-            client: client,
-            cache: nil,
-            localSongs: { local }
-        )
-        let songs = try await repo.fetchPool(genre: nil)
-        XCTAssertEqual(songs.count, 2)
-        XCTAssertEqual(songs.map(\.id), ["loc-1", "loc-2"])
+    func testPreviewSmartQueryCreatesEphemeralPlaylistFetchesSongsAndDeletesIt() async throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://navidrome.test"))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SmartPlaylistURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        let deleteExpectation = expectation(description: "ephemeral preview playlist deleted")
+        var createdPathSeen = false
+
+        SmartPlaylistURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            if url.path.hasSuffix("/auth/login") { return Self.response(for: request, body: #"{"token":"jwt-preview"}"#) }
+            if request.httpMethod == "POST", url.path.hasSuffix("/api/playlist") {
+                createdPathSeen = true
+                return Self.response(for: request, body: #"{"id":"tmp-preview-1","name":"__preview","public":false}"#)
+            }
+            if url.path.contains("/rest/getPlaylist") {
+                let json = #"{"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":"tmp-preview-1","name":"__preview","entry":[{"id":"s1","title":"Matched Song"}]}}}"#
+                return Self.response(for: request, body: json)
+            }
+            if url.path.contains("/rest/deletePlaylist") {
+                deleteExpectation.fulfill()
+                return Self.response(for: request, body: #"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#)
+            }
+            throw URLError(.badURL)
+        }
+        defer { SmartPlaylistURLProtocol.requestHandler = nil }
+
+        let app = AppState()
+        app.navidrome = NavidromeAPI(baseURL: baseURL, username: "user", password: "pw", session: session)
+        app.client = SubsonicClient(config: SubsonicConfig(baseURL: baseURL, username: "user", password: "pw"), session: session)
+        app.connectionState = .online
+
+        let query = SmartQuery(root: QueryExpr(rule: .is, field: "genre", value: .string("rock")))
+        let songs = try await app.previewSmartQuery(query)
+
+        await fulfillment(of: [deleteExpectation], timeout: 2.0)
+        XCTAssertTrue(createdPathSeen)
+        XCTAssertEqual(songs.map(\.id), ["s1"])
     }
 
     @MainActor
@@ -160,12 +175,7 @@ final class ServerSmartPlaylistTests: XCTestCase {
         let baseURL = try XCTUnwrap(URL(string: "https://navidrome.test"))
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [SmartPlaylistURLProtocol.self]
-        let api = NavidromeAPI(
-            baseURL: baseURL,
-            username: "user",
-            password: "password",
-            session: URLSession(configuration: configuration)
-        )
+        let api = NavidromeAPI(baseURL: baseURL, username: "user", password: "password", session: URLSession(configuration: configuration))
         let app = AppState()
         app.navidrome = api
 
@@ -181,6 +191,7 @@ final class ServerSmartPlaylistTests: XCTestCase {
         let legacyPlaylist = SmartPlaylist(name: "Migrated Smart Playlist", query: legacyQuery)
         let encoded = try JSONEncoder().encode([legacyPlaylist])
         UserDefaults.standard.set(encoded, forKey: "smartPlaylists")
+        defer { UserDefaults.standard.removeObject(forKey: "smartPlaylists") }
 
         var didCreatePlaylist = false
         SmartPlaylistURLProtocol.requestHandler = { request in

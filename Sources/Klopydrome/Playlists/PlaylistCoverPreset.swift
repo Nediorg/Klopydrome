@@ -120,13 +120,15 @@ extension PlaylistCoverPreset {
     }
 
     @MainActor
-    func pngData(size: CGFloat = 1024, title: String? = nil) -> Data? {
+    func pngData(size: CGFloat = 1024, title: String? = nil) async -> Data? {
         let renderer = ImageRenderer(content: view(size: size, title: title))
         renderer.scale = 1
         renderer.isOpaque = true
         guard let cg = renderer.cgImage else { return nil }
-        return NSImage(cgImage: cg, size: .init(width: size, height: size))
-            .pngData()
+        let image = NSImage(cgImage: cg, size: .init(width: size, height: size))
+        return await Task.detached(priority: .userInitiated) {
+            image.pngData()
+        }.value
     }
 }
 

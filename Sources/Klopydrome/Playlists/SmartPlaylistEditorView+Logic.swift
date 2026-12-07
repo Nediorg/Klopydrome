@@ -23,12 +23,18 @@ extension SmartPlaylistEditorView {
     func loadServer(_ server: ServerSmartPlaylist) {
         name = server.name
         orderText = server.query?.order
+        limitPercent = server.query?.limitPercent
+        offset = server.query?.offset
+        refreshDelay = server.query?.refreshDelay
         if let query = server.query {
-            model = QueryEditorModel(root: QueryNode(query: query))
+            model.reset(root: QueryNode(query: query))
             limitText = query.limit.map(String.init) ?? ""
             apply(query.sort)
+            if query.order?.lowercased() == "desc" {
+                descending = true
+            }
         } else {
-            model = QueryEditorModel(root: QueryNode(.group(.all)))
+            model.reset(root: QueryNode(.group(.all)))
             limitText = ""
             sort = .random
             descending = false
@@ -40,9 +46,12 @@ extension SmartPlaylistEditorView {
     }
 
     func loadLocal() {
-        model = QueryEditorModel(root: QueryNode(.group(.all)))
+        model.reset(root: QueryNode(.group(.all)))
         name = ""
         limitText = ""
+        limitPercent = nil
+        offset = nil
+        refreshDelay = nil
         sort = .random
         descending = false
         customSort = nil
@@ -76,9 +85,9 @@ extension SmartPlaylistEditorView {
 
     func markSortTouched() {
         hasChanges = true
-        needsJSONSerialization = true
         sortTouched = true
         customSort = nil
+        orderText = nil
     }
 
     var sortBinding: Binding<SmartSort> {
@@ -93,31 +102,31 @@ extension SmartPlaylistEditorView {
         Binding(get: { limitText }, set: { newValue in
             limitText = newValue
             hasChanges = true
-            needsJSONSerialization = true
         })
     }
 
     func visualQuery() -> SmartQuery {
-        if let customSort, !sortTouched {
-            return SmartQuery(root: model.root.mapExpr(), sort: customSort,
-                              limit: Int(limitText), order: orderText)
-        }
-        return SmartQuery(root: model.root.mapExpr(),
-                          sort: sort.json(descending: descending), limit: Int(limitText))
+        let resolvedSort = (customSort != nil && !sortTouched)
+            ? customSort
+            : sort.json(descending: descending)
+        return SmartQuery(
+            root: model.root.mapExpr(),
+            sort: resolvedSort,
+            limit: Int(limitText),
+            limitPercent: limitPercent,
+            offset: offset,
+            refreshDelay: refreshDelay,
+            order: sortTouched ? nil : orderText
+        )
     }
 
     func serializeToJSON() {
-        guard needsJSONSerialization else {
-            jsonError = nil
-            return
-        }
         let query = visualQuery()
         guard let data = try? JSONEncoder().encode(query),
               let serialized = String(data: data, encoding: .utf8) else {
             return
         }
         if jsonText != serialized { jsonText = serialized }
-        needsJSONSerialization = false
         jsonError = nil
     }
 
@@ -133,22 +142,30 @@ extension SmartPlaylistEditorView {
         }
 
         jsonError = nil
-        model = QueryEditorModel(root: QueryNode(query: parser))
+        model.reset(root: QueryNode(query: parser))
         limitText = parser.limit.map(String.init) ?? ""
+        limitPercent = parser.limitPercent
+        offset = parser.offset
+        refreshDelay = parser.refreshDelay
         orderText = parser.order
         apply(parser.sort)
-        needsJSONSerialization = false
+        ruleCount = model.ruleCount()
         hasChanges = true
     }
 
     func preview() {
         guard mode == .visual, !isLoading else { return }
+        previewTask?.cancel()
         previewState = .loading
         showingPreview = true
         let query = visualQuery()
-        Task {
+        previewTask = Task {
             do {
-                previewState = .loaded(try await app.previewSmartQuery(query))
+                let songs = try await app.previewSmartQuery(query)
+                guard !Task.isCancelled else { return }
+                previewState = .loaded(songs)
+            } catch is CancellationError {
+                return
             } catch {
                 previewState = .failed(error.localizedDescription)
             }
@@ -156,6 +173,7 @@ extension SmartPlaylistEditorView {
     }
 
     func save() {
+        guard !isSaving else { return }
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
         guard let query = buildQueryOrReturnToJSON() else {
@@ -163,14 +181,16 @@ extension SmartPlaylistEditorView {
             return
         }
         guard app.confirmOfflineAction() else { return }
+        isSaving = true
         Task { @MainActor in
+            defer { isSaving = false }
             do {
                 if let server {
                     try await app.saveServerRules(id: server.id, name: trimmed,
                                                   isPublic: server.isPublic,
                                                   comment: server.comment, query: query)
                 } else if let created = try await app.createServerPlaylist(name: trimmed, comment: nil, query: query) {
-                    app.showServerPlaylist(created)
+                    app.selectPlaylist(created)
                 }
                 hasChanges = false
                 dismissModal()
@@ -181,6 +201,7 @@ extension SmartPlaylistEditorView {
     }
 
     func saveAs() {
+        guard !isSaving else { return }
         let trimmed = saveAsName.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
         saveAsPresented = false
@@ -189,13 +210,15 @@ extension SmartPlaylistEditorView {
             return
         }
         guard app.confirmOfflineAction() else { return }
-        name = trimmed
+        isSaving = true
         let comment = server?.comment
         Task { @MainActor in
+            defer { isSaving = false }
             do {
                 if let summary = try await app.createServerPlaylist(name: trimmed, comment: comment, query: query) {
-                    app.showServerPlaylist(summary)
+                    app.selectPlaylist(summary)
                 }
+                name = trimmed
                 hasChanges = false
                 dismissModal()
             } catch {

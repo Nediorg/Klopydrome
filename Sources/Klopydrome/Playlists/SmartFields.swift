@@ -62,7 +62,7 @@ enum QueryField: String, CaseIterable, Identifiable, Hashable {
     case artistLoved = "artistloved"
     case hasCoverArt = "hascoverart"
     case compilation = "compilation"
-    case explicit = "explicit"
+    case explicitStatus = "explicitstatus"
     case missing = "missing"
 
     case date = "date"
@@ -106,7 +106,7 @@ enum QueryField: String, CaseIterable, Identifiable, Hashable {
                 .albumComment, .catalogNumber, .discSubtitle, .filePath, .fileType,
                 .codec, .sortTitle, .sortAlbum, .sortArtist, .sortAlbumArtist,
                 .composer, .conductor, .performer, .producer, .remixer, .writer,
-                .lyricist, .albumType, .mbzAlbumID, .mbzAlbumArtistID, .mbzArtistID,
+                .lyricist, .albumType, .explicitStatus, .mbzAlbumID, .mbzAlbumArtistID, .mbzArtistID,
                 .mbzRecordingID, .mbzReleaseTrackID, .mbzReleaseGroupID, .libraryID:
             return .string
         case .trackNumber, .discNumber, .year, .originalYear, .releaseYear, .duration,
@@ -115,7 +115,7 @@ enum QueryField: String, CaseIterable, Identifiable, Hashable {
                 .albumSize, .albumDuration, .artistRating, .artistPlayCount,
                 .rgaAlbumGain, .rgaAlbumPeak, .rgaTrackGain, .rgaTrackPeak:
             return .number
-        case .loved, .albumLoved, .artistLoved, .hasCoverArt, .compilation, .explicit, .missing:
+        case .loved, .albumLoved, .artistLoved, .hasCoverArt, .compilation, .missing:
             return .boolean
         case .date, .originalDate, .releaseDate, .dateAdded, .dateModified, .lastPlayed,
                 .dateLoved, .dateRated, .albumDateAdded, .albumDateModified,
@@ -189,7 +189,7 @@ enum QueryField: String, CaseIterable, Identifiable, Hashable {
         case .artistLoved: return "Loved Artist"
         case .hasCoverArt: return "Has Artwork"
         case .compilation: return "Compilation"
-        case .explicit: return "Explicit (18+)"
+        case .explicitStatus: return "Explicit (18+)"
         case .missing: return "File Missing"
         case .date: return "Date"
         case .originalDate: return "Original Date"
@@ -225,12 +225,13 @@ enum QueryField: String, CaseIterable, Identifiable, Hashable {
         return rawValue
     }
 
+    static let editableCases: [QueryField] = allCases.filter { $0 != .random && $0 != .custom }
+
     init?(dsl: String) {
-        if let field = QueryField(rawValue: dsl) {
+        let lowered = dsl.lowercased()
+        if lowered != "custom", let field = QueryField(rawValue: lowered) {
             self = field
-        } else if dsl == "playCount" {
-            self = .playCount
-        } else if dsl == "starred" {
+        } else if lowered == "starred" {
             self = .loved
         } else {
             return nil
@@ -261,7 +262,7 @@ enum QueryField: String, CaseIterable, Identifiable, Hashable {
         .playCount: { $0.playCount.map { QueryValue(number: Double($0)) } },
         .rating: { $0.userRating.map { QueryValue(number: Double($0)) } },
         .averageRating: { $0.averageRating.map(QueryValue.init(number:)) },
-        .loved: { song in QueryValue(number: (song.starred?.isEmpty == false) ? 1 : 0) },
+        .loved: { song in QueryValue(bool: song.starred?.isEmpty == false) },
         .dateAdded: { $0.created.flatMap(QueryField.datePart(of:)).flatMap(QueryValue.init(text:)) }
     ]
 

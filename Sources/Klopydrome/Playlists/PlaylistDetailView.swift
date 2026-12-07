@@ -8,85 +8,54 @@ struct PlaylistDetailView: View {
     @State var confirmingDelete = false
     @State var isPreparingPlayback = false
 
-    @State private var displayedCount = 0
-    @State private var selection = SongRowSelection()
+    @State var selection = SongRowSelection()
     @State var filterText = ""
-    @State private var isScrolled = false
-    @State private var isSearchExpanded = false
+    @State private var scrollState = PlaylistScrollState()
     @State private var showingCommentModal = false
     @State private var commentHovered = false
     @State var sortOption: PlaylistTrackSort = .playlistOrder
     @State var sortAscending: Bool = true
     @State var cachedFilteredIndexedRows: [(playlistIndex: Int, song: SubsonicSong)] = []
     @State var cachedFilteredRows: [SubsonicSong] = []
-    @State var cachedIdentifiedSongs: [PlaylistIndexedSong] = []
+    @State var cachedAllIdentifiedSongs: [PlaylistIndexedSong] = []
+    @State var cachedAllRowIDs: [String] = []
     @State var cachedFeaturedArtists: [PlaylistFeaturedArtist] = []
+    @State var featuredArtistsTask: Task<Void, Never>?
+    @State var featuredArtistsGeneration = 0
+    @State private var filterDebounceTask: Task<Void, Never>?
     @State var listVersion = 0
-    private let pageSize = 100
+    @State var reorderSequence = 0
 
-    private struct ScrollOffsetKey: PreferenceKey {
-        static let defaultValue: CGFloat = 24
-        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-            value = nextValue()
-        }
+    private struct LoadID: Hashable {
+        let playlistID: String
+        let isConnected: Bool
+        let isOfflineSession: Bool
+        let sessionGeneration: Int
     }
 
     private var state: PlaylistLoadState? { app.playlistLoadState(for: playlist) }
     var rows: [SubsonicSong] { state?.songs ?? [] }
-    var loading: Bool { state?.isLoading ?? true }
+    var loading: Bool {
+        guard let state else { return true }
+        if state.isLoading { return true }
+        return state.phase == .idle && state.songs.isEmpty && (app.isConnecting || app.isLaunching)
+    }
     var isSyncing: Bool { state?.isSyncing ?? false }
     var loadError: String? { state?.error }
 
     private var topBar: some View {
-        let barOpaque = isScrolled || isSearchExpanded || !filterText.isEmpty
-        return LibraryHeader(
-            title: isScrolled ? currentDetail.displayName : "",
-            searchText: $filterText,
-            isLoading: isScrolled && isSyncing,
-            filteredCount: filterText.isEmpty ? nil : cachedFilteredIndexedRows.count,
-            totalCount: filterText.isEmpty ? nil : rows.count,
-            isSearchExpanded: $isSearchExpanded
-        ) {
-            Picker("Sort".localized, selection: $sortOption) {
-                ForEach(PlaylistTrackSort.allCases) { option in
-                    Text(option.label.localized).tag(option)
-                }
-            }
-            .pickerStyle(.inline)
-
-            Divider()
-
-            Picker("Order".localized, selection: $sortAscending) {
-                Text("Ascending".localized).tag(true)
-                Text("Descending".localized).tag(false)
-            }
-            .pickerStyle(.inline)
-        }
-        .padding(.horizontal, 20)
-        .background {
-            if barOpaque {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .overlay(alignment: .bottom) {
-                        Divider().opacity(0.35)
-                    }
-                    .transition(.opacity)
-            }
-        }
+        PlaylistTopBar(
+            scrollState: scrollState,
+            detail: (currentDetail.displayName, isSyncing),
+            filter: ($filterText, filterText.isEmpty ? nil : (cachedFilteredIndexedRows.count, rows.count)),
+            sort: ($sortOption, $sortAscending)
+        )
     }
 
     var body: some View {
         ZStack(alignment: .top) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: ScrollOffsetKey.self,
-                            value: proxy.frame(in: .named("playlistScrollSpace")).minY
-                        )
-                    }
-                    .frame(height: 0)
-
+                VStack(alignment: .leading, spacing: 0) {
                     header(currentDetail)
                         .padding(.bottom, 28)
                     if let loadError, !rows.isEmpty {
@@ -94,14 +63,17 @@ struct PlaylistDetailView: View {
                             .padding(.bottom, 16)
                     }
 
-                    if cachedIdentifiedSongs.isEmpty && loading {
+                    if rows.isEmpty && loading {
                         SkeletonSongList(count: 10, showAlbum: true)
                             .padding(.leading, -22)
                             .padding(.trailing, 26)
-                    } else if cachedIdentifiedSongs.isEmpty, let loadError {
+                    } else if rows.isEmpty, let loadError {
                         DetailUnavailableView(message: loadError) {
                             app.loadPlaylistIfNeeded(currentDetail.summary, forceReload: true)
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 40)
+                        .padding(.bottom, 60)
                     } else if cachedFilteredRows.isEmpty && !filterText.isEmpty {
                         ContentUnavailableView(
                             "Nothing Found".localized,
@@ -121,6 +93,7 @@ struct PlaylistDetailView: View {
                                     app.openSmartPlaylistEditor(server: ServerSmartPlaylist(summary: currentDetail.summary))
                                 }
                                 .buttonStyle(.borderedProminent)
+                                .disabled(app.isOfflineSession)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 32)
@@ -135,70 +108,79 @@ struct PlaylistDetailView: View {
                     } else {
                         let filtered = cachedFilteredRows
                         let currentID = currentSongID
-                        ForEach(cachedIdentifiedSongs) { item in
-                            SongRow(
-                                song: item.song,
-                                index: item.displayIndex,
-                                showAlbum: true,
-                                isCurrentOverride: currentID == item.song.id,
-                                playlist: currentDetail.summary,
-                                playlistIndex: item.playlistIndex,
-                                onPlay: { rowIndex in
-                                    app.play(filtered, at: rowIndex, context: .playlist(playlist))
-                                },
-                                isSelected: selection.isSelected(item.song.id),
-                                resolveSelection: { selection.selectedSongs(from: filtered) },
-                                onSelect: { selection.toggle(item.song.id, allSongs: filtered) },
-                                listVersion: listVersion
-                            )
-                            .equatable()
-                            .modifier(PlaylistRowReorderModifier(
-                                isEnabled: isReorderingEnabled,
-                                onDrop: { payload in
-                                    handlePlaylistReorder(payload, toIndex: item.playlistIndex)
-                                }
-                            ))
-                            .padding(.leading, -22)
-                            .padding(.trailing, 26)
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(cachedAllIdentifiedSongs) { item in
+                                let rowSelected = selection.isSelected(item.id)
+                                SongRow(
+                                    song: item.song,
+                                    index: item.displayIndex,
+                                    showAlbum: true,
+                                    isCurrentOverride: currentID == item.song.id,
+                                    playlist: currentDetail.summary,
+                                    playlistIndex: item.playlistIndex,
+                                    onPlay: { rowIndex in
+                                        app.play(filtered, at: rowIndex, context: .playlist(playlist))
+                                    },
+                                    isSelected: rowSelected,
+                                    selectionVersion: rowSelected ? selection.version : 0,
+                                    resolveSelection: {
+                                        selection.selectedItems(from: cachedAllIdentifiedSongs).map(\.song)
+                                    },
+                                    resolveSelectedPlaylistIndices: {
+                                        selection.selectedItems(from: cachedAllIdentifiedSongs).map(\.playlistIndex)
+                                    },
+                                    onSelect: {
+                                        selection.toggle(item.id, orderedRowIDs: cachedAllRowIDs)
+                                    },
+                                    listVersion: listVersion,
+                                    enableBuiltInDrag: false
+                                )
+                                .equatable()
+                            }
+                            if isReorderingEnabled {
+                                Color.clear
+                                    .frame(height: 16)
+                                    .contentShape(Rectangle())
+                            }
                         }
-                        if isReorderingEnabled {
-                            Color.clear
-                                .frame(height: 32)
-                                .contentShape(Rectangle())
-                                .modifier(PlaylistRowReorderModifier(
-                                    isEnabled: true,
-                                    onDrop: { payload in
-                                        handlePlaylistReorder(payload, toIndex: rows.count)
-                                    }
-                                ))
-                                .padding(.leading, -22)
-                                .padding(.trailing, 26)
+                        .trackDraggable(isEnabled: !cachedAllIdentifiedSongs.isEmpty) { localPoint, boundsHeight in
+                            playlistDragItem(at: localPoint, boundsHeight: boundsHeight)
                         }
-                        if displayedCount < filtered.count {
-                            Color.clear.frame(height: 80)
-                                .id("sentinel_\(displayedCount)")
-                                .onAppear {
-                                    displayedCount = min(displayedCount + pageSize, filtered.count)
-                                    rebuildIdentifiedSongs()
-                                }
-                        }
+                        .modifier(PlaylistContainerDropModifier(
+                            isEnabled: isReorderingEnabled,
+                            rowCount: cachedAllIdentifiedSongs.count,
+                            rowHeight: 46,
+                            onDropAtRowIndex: { targetDisplayIndex, payload in
+                                let targetPlaylistIndex = targetDisplayIndex < cachedAllIdentifiedSongs.count
+                                    ? cachedAllIdentifiedSongs[targetDisplayIndex].playlistIndex
+                                    : rows.count
+                                handlePlaylistReorder(payload, toIndex: targetPlaylistIndex)
+                            }
+                        ))
+                        .padding(.leading, -22)
+                        .padding(.trailing, 26)
                         if filterText.isEmpty && cachedFeaturedArtists.count >= 2 {
                             featuredArtistsSection
+                                .padding(.top, isReorderingEnabled ? 8 : 24)
                         }
                     }
                 }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 24)
-            }
-            .coordinateSpace(name: "playlistScrollSpace")
-            .onPreferenceChange(ScrollOffsetKey.self) { minY in
-                let scrolled = minY < 5
-                if scrolled != isScrolled {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        isScrolled = scrolled
+                .padding(.horizontal, 36)
+                .padding(.top, 36)
+                .padding(.bottom, 24)
+                .background(alignment: .top) {
+                    if #unavailable(macOS 15.0) {
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: PlaylistScrollOffsetKey.self,
+                                value: proxy.frame(in: .named("playlistScrollSpace")).minY
+                            )
+                        }
+                        .frame(height: 0)
                     }
                 }
             }
+            .modifier(PlaylistScrollHeaderObserver(scrollState: scrollState))
 
             topBar
                 .zIndex(1)
@@ -207,21 +189,34 @@ struct PlaylistDetailView: View {
         .refreshable {
             await app.reloadPlaylist(playlist)
         }
-        .task(id: playlist.id) {
-            displayedCount = 0
+        .task(id: LoadID(
+            playlistID: playlist.id,
+            isConnected: app.isConnected,
+            isOfflineSession: app.isOfflineSession,
+            sessionGeneration: app.sessionGeneration
+        )) {
             app.loadPlaylistIfNeeded(playlist)
-            displayedCount = min(rows.count, pageSize)
             rebuildDerivedRows(rebuildArtists: true)
         }
         .id(playlist.id)
         .onDisappear {
+            filterDebounceTask?.cancel()
+            featuredArtistsTask?.cancel()
             app.cancelPlaylistTask(for: playlist.id)
         }
-        .onChange(of: rows) { _, updated in
-            if displayedCount < pageSize, !updated.isEmpty {
-                displayedCount = min(updated.count, pageSize)
-            } else if displayedCount > updated.count {
-                displayedCount = updated.count
+        .onChange(of: state == nil) { _, isNil in
+            if isNil {
+                app.loadPlaylistIfNeeded(playlist)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .foregroundRefreshRequested)) { _ in
+            if state == nil {
+                app.loadPlaylistIfNeeded(playlist)
+            }
+        }
+        .onChange(of: rows) { oldRows, updated in
+            if oldRows.map(\.id) != updated.map(\.id) {
+                selection.clear()
             }
             rebuildDerivedRows(rebuildArtists: true)
         }
@@ -231,10 +226,17 @@ struct PlaylistDetailView: View {
         .onChange(of: sortAscending) { _, _ in
             rebuildDerivedRows(rebuildArtists: false)
         }
-        .onChange(of: filterText) { _, _ in
-            rebuildDerivedRows(rebuildArtists: false)
-            displayedCount = min(cachedFilteredRows.count, pageSize)
-            rebuildIdentifiedSongs()
+        .onChange(of: filterText) { _, newValue in
+            filterDebounceTask?.cancel()
+            if newValue.isEmpty {
+                applyFilteredRowsChange()
+                return
+            }
+            filterDebounceTask = Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                applyFilteredRowsChange()
+            }
         }
         .confirmationDialog(
             L10n.format("format.playlist.delete.confirmation", playlist.displayName),
@@ -343,9 +345,23 @@ extension PlaylistDetailView {
     }
 
     func editRulesButton(_ detail: PlaylistDetail) -> some View {
-        EditRulesButton {
+        Button {
             app.openSmartPlaylistEditor(server: ServerSmartPlaylist(summary: detail.summary))
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "gearshape.fill")
+                    .font(.caption2.weight(.semibold))
+                Text("Edit Rules".localized)
+                    .font(.callout.bold())
+            }
+            .foregroundStyle(AMColor.accent)
+            .padding(.vertical, 1)
+            .contentShape(Rectangle())
+            .hoverBrighten(amount: 0.15)
         }
+        .buttonStyle(.plain)
+        .disabled(app.isOfflineSession)
+        .opacity(app.isOfflineSession ? 0.45 : 1)
     }
 
     func commentButton(title: String, comment: String) -> some View {
@@ -364,49 +380,29 @@ extension PlaylistDetailView {
         .onHover { commentHovered = $0 }
     }
 
-    var playableSongs: [SubsonicSong] {
-        app.playableSongs(rows)
-    }
-}
-
-// MARK: - Playlist Song List Section
-
-extension PlaylistDetailView {
     func rebuildDerivedRows(rebuildArtists: Bool) {
         let filteredIndexed = computeFilteredIndexedRows()
         cachedFilteredIndexedRows = filteredIndexed
         cachedFilteredRows = filteredIndexed.map(\.song)
-        if displayedCount == 0 && !cachedFilteredRows.isEmpty {
-            displayedCount = min(cachedFilteredRows.count, pageSize)
-        } else if displayedCount > cachedFilteredRows.count {
-            displayedCount = cachedFilteredRows.count
-        }
-        listVersion &+= 1
-        rebuildIdentifiedSongs()
-        if rebuildArtists {
-            cachedFeaturedArtists = computeFeaturedArtists()
-        }
-    }
-
-    func rebuildIdentifiedSongs() {
-        var counts: [String: Int] = [:]
-        var result: [PlaylistIndexedSong] = []
-        let slice = cachedFilteredIndexedRows.prefix(displayedCount)
-        result.reserveCapacity(slice.count)
-
-        for (displayIdx, item) in slice.enumerated() {
-            let occ = counts[item.song.id, default: 0]
-            counts[item.song.id] = occ + 1
-            let id = occ == 0 ? item.song.id : "\(item.song.id)_\(occ)"
-
-            result.append(PlaylistIndexedSong(
+        cachedAllIdentifiedSongs = filteredIndexed.enumerated().map { displayIdx, item in
+            PlaylistIndexedSong(
                 displayIndex: displayIdx,
                 playlistIndex: item.playlistIndex,
                 song: item.song,
-                id: id
-            ))
+                id: "\(item.playlistIndex)_\(item.song.id)"
+            )
         }
-        cachedIdentifiedSongs = result
+        let rowIDs = cachedAllIdentifiedSongs.map(\.id)
+        cachedAllRowIDs = rowIDs
+        selection.prune(validRowIDs: Set(rowIDs))
+        listVersion &+= 1
+        if rebuildArtists {
+            scheduleFeaturedArtistsRebuild()
+        }
+    }
+
+    func applyFilteredRowsChange() {
+        rebuildDerivedRows(rebuildArtists: false)
     }
 
     private func computeFilteredIndexedRows() -> [(playlistIndex: Int, song: SubsonicSong)] {

@@ -47,6 +47,12 @@ extension CreatePlaylistModal {
                     visibleIndex = selectedIndex
                     proxy.scrollTo(selectedIndex, anchor: .center)
                 }
+                .onChange(of: visibleIndex) { _, newIndex in
+                    if let newIndex, newIndex != selectedCover {
+                        userSelectedCover = true
+                        selectedCover = newIndex
+                    }
+                }
                 .onChange(of: selectedCover) { _, newIndex in
                     if activeVisibleIndex != newIndex {
                         visibleIndex = newIndex
@@ -65,6 +71,7 @@ extension CreatePlaylistModal {
         let current = activeVisibleIndex
         let next = max(0, min(pageCount - 1, current + delta))
         guard next != current || next != selectedCover else { return }
+        userSelectedCover = true
         visibleIndex = next
         selectedCover = next
         withAnimation(.snappy(duration: 0.15)) {
@@ -73,6 +80,7 @@ extension CreatePlaylistModal {
     }
 
     func selectCover(_ index: Int, proxy: ScrollViewProxy) {
+        userSelectedCover = true
         visibleIndex = index
         selectedCover = index
         withAnimation(.snappy(duration: 0.15)) {
@@ -175,7 +183,9 @@ extension CreatePlaylistModal {
             pressure: 1
         ) ?? NSApp.currentEvent
         guard let event else { return }
-        NSMenu.popUpContextMenu(menu, with: event, for: view)
+        withExtendedLifetime(target) {
+            NSMenu.popUpContextMenu(menu, with: event, for: view)
+        }
     }
 
     @ViewBuilder
@@ -231,7 +241,7 @@ extension CreatePlaylistModal {
 
 // MARK: - Custom Chevron Shape & Button
 
-struct TallChevronShape: Shape {
+private struct TallChevronShape: Shape {
     var direction: Direction
 
     enum Direction {
@@ -254,7 +264,7 @@ struct TallChevronShape: Shape {
     }
 }
 
-struct CarouselChevronButton: View {
+private struct CarouselChevronButton: View {
     let direction: TallChevronShape.Direction
     let action: () -> Void
 

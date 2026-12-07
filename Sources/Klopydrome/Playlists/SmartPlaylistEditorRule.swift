@@ -6,6 +6,8 @@ struct RuleRow: View {
     let model: QueryEditorModel
     @Environment(AppState.self) private var app
     @State private var hovering = false
+    @State private var numericDraft: String?
+    @State private var rangeDrafts: [Int: String] = [:]
 
     var body: some View {
         HStack(spacing: 6) {
@@ -57,8 +59,14 @@ struct RuleRow: View {
     }
 
     private var fieldPicker: some View {
-        Picker("Field".localized, selection: fieldBinding) {
-            ForEach(QueryField.allCases) { field in Text(field.label.localized).tag(field) }
+        let fields = current.field == .custom
+            ? QueryField.editableCases + [.custom]
+            : QueryField.editableCases
+        return Picker("Field".localized, selection: fieldBinding) {
+            ForEach(fields) { field in
+                let title = field == .custom ? (current.customField ?? field.label.localized) : field.label.localized
+                Text(title).tag(field)
+            }
         }
         .pickerStyle(.menu)
         .labelsHidden()
@@ -70,10 +78,11 @@ struct RuleRow: View {
             get: { current.field },
             set: { newField in
                 let allowed = newField.allowedOperators
-                let keepsOp = current.field.allowedOperators.contains(current.op)
+                let keepsOp = allowed.contains(current.op)
                 let resolved = keepsOp ? current.op : allowed.first ?? .contains
-                let value: QueryValue = newField.isBoolean ? .init(number: 1) : .emptyText
-                node.kind = .rule(QueryRule(field: newField, op: resolved, value: value))
+                let value = Self.defaultValue(for: newField, op: resolved)
+                let custom = newField == .custom ? current.customField : nil
+                node.kind = .rule(QueryRule(field: newField, op: resolved, value: value, customField: custom))
             }
         )
     }
@@ -90,7 +99,15 @@ struct RuleRow: View {
     private var opBinding: Binding<QueryOperator> {
         Binding(
             get: { current.op },
-            set: { node.kind = .rule(QueryRule(field: current.field, op: $0, value: current.value)) }
+            set: { newOp in
+                let value = Self.normalizedValue(current.value, for: current.field, op: newOp)
+                node.kind = .rule(QueryRule(
+                    field: current.field,
+                    op: newOp,
+                    value: value,
+                    customField: current.customField
+                ))
+            }
         )
     }
 
@@ -105,6 +122,11 @@ struct RuleRow: View {
                     .frame(width: 170, alignment: .leading)
             } else if current.op == .inTheRange {
                 rangeEditor
+            } else if current.op.expectsDays {
+                TextField("Value".localized, text: daysTextBinding)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 120)
+                    .monospacedDigit()
             } else if current.field == .genre {
                 genrePicker
             } else if current.field.isNumeric {
@@ -138,6 +160,9 @@ struct RuleRow: View {
     private func rangeTextBinding(_ index: Int) -> Binding<String> {
         Binding(
             get: {
+                if current.field.isNumeric, let draft = rangeDrafts[index] {
+                    return draft
+                }
                 guard let range = current.value.range, range.indices.contains(index) else { return "" }
                 return range[index].displayText
             },
@@ -146,25 +171,40 @@ struct RuleRow: View {
                 let trimmed = newValue.trimmingCharacters(in: .whitespaces)
                 let value: JSONValue
                 if current.field.isNumeric {
-                    let num = Double(trimmed.filter { $0.isNumber || $0 == "." }) ?? 0
-                    value = .number(num)
+                    let sanitized = Self.sanitizedSignedDecimal(trimmed)
+                    rangeDrafts[index] = sanitized
+                    if let parsed = Double(sanitized) {
+                        value = .number(parsed)
+                    } else {
+                        return
+                    }
                 } else {
+                    rangeDrafts.removeValue(forKey: index)
                     value = .string(trimmed)
                 }
                 while range.count <= index { range.append(.number(0)) }
                 range[index] = value
-                node.kind = .rule(QueryRule(field: current.field, op: current.op, value: .init(range: range)))
+                node.kind = .rule(QueryRule(
+                    field: current.field,
+                    op: current.op,
+                    value: .init(range: range),
+                    customField: current.customField
+                ))
             }
         )
     }
 
     private var booleanBinding: Binding<Bool> {
         Binding(
-            get: { current.value.number == 1 },
-            set: { node.kind = .rule(QueryRule(
-                field: current.field,
-                op: current.op,
-                value: .init(number: $0 ? 1 : 0))) }
+            get: { current.value.bool ?? (current.value.number == 1) },
+            set: {
+                node.kind = .rule(QueryRule(
+                    field: current.field,
+                    op: current.op,
+                    value: .init(bool: $0),
+                    customField: current.customField
+                ))
+            }
         )
     }
 
@@ -228,17 +268,90 @@ struct RuleRow: View {
     private var textBinding: Binding<String> {
         Binding(
             get: { current.value.text ?? "" },
-            set: { node.kind = .rule(QueryRule(field: current.field, op: current.op, value: .init(text: $0))) }
+            set: {
+                node.kind = .rule(QueryRule(
+                    field: current.field,
+                    op: current.op,
+                    value: .init(text: $0),
+                    customField: current.customField
+                ))
+            }
+        )
+    }
+
+    private var daysTextBinding: Binding<String> {
+        Binding(
+            get: { current.value.number.map { String(max(0, Int($0))) } ?? "" },
+            set: { newValue in
+                let digits = newValue.filter(\.isNumber)
+                let days = Int(digits) ?? 0
+                node.kind = .rule(QueryRule(
+                    field: current.field,
+                    op: current.op,
+                    value: .init(number: Double(days)),
+                    customField: current.customField
+                ))
+            }
         )
     }
 
     private var numericTextBinding: Binding<String> {
         Binding(
-            get: { current.value.displayText },
+            get: { numericDraft ?? current.value.displayText },
             set: { newValue in
-                let num = Double(newValue.filter { $0.isNumber || $0 == "." }) ?? 0
-                node.kind = .rule(QueryRule(field: current.field, op: current.op, value: .init(number: num)))
+                let sanitized = Self.sanitizedSignedDecimal(newValue)
+                numericDraft = sanitized
+                guard let num = Double(sanitized) else { return }
+                node.kind = .rule(QueryRule(
+                    field: current.field,
+                    op: current.op,
+                    value: .init(number: num),
+                    customField: current.customField
+                ))
             }
         )
+    }
+}
+
+private extension RuleRow {
+    static func defaultValue(for field: QueryField, op: QueryOperator) -> QueryValue {
+        if op.expectsBoolean || field.isBoolean { return .init(bool: true) }
+        if op.expectsDays { return .init(number: 30) }
+        if op == .inTheRange { return .init(range: [.number(0), .number(0)]) }
+        if field.isNumeric { return .init(number: 0) }
+        return .emptyText
+    }
+
+    static func normalizedValue(_ existing: QueryValue, for field: QueryField, op: QueryOperator) -> QueryValue {
+        if op.expectsBoolean || field.isBoolean {
+            return .init(bool: existing.bool ?? (existing.number != 0))
+        }
+        if op.expectsDays {
+            return .init(number: Double(Int(existing.number ?? 30)))
+        }
+        if op == .inTheRange {
+            return existing.range != nil ? existing : .init(range: [.number(0), .number(0)])
+        }
+        if field.isNumeric {
+            return .init(number: existing.number ?? 0)
+        }
+        return .init(text: existing.text ?? "")
+    }
+
+    static func sanitizedSignedDecimal(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        var result = ""
+        var sawDot = false
+        for (idx, char) in trimmed.enumerated() {
+            if char == "-" && idx == 0 {
+                result.append(char)
+            } else if char == "." && !sawDot {
+                sawDot = true
+                result.append(char)
+            } else if char.isNumber {
+                result.append(char)
+            }
+        }
+        return result
     }
 }

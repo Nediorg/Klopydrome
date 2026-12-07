@@ -24,13 +24,13 @@ struct SmartPlaylist: Codable, Identifiable, Hashable {
             rules.append(QueryExpr(rule: .is, field: "genre", value: .string(g)))
         }
         if starredOnly {
-            rules.append(QueryExpr(rule: .is, field: "starred", value: .bool(true)))
+            rules.append(QueryExpr(rule: .is, field: "loved", value: .bool(true)))
         }
         if let minPlayCount {
-            rules.append(QueryExpr(rule: .gte, field: "playCount", value: .number(Double(minPlayCount))))
+            rules.append(QueryExpr(rule: .gt, field: "playcount", value: .number(Double(minPlayCount - 1))))
         }
         if let minRating {
-            rules.append(QueryExpr(rule: .gte, field: "rating", value: .number(Double(minRating))))
+            rules.append(QueryExpr(rule: .gt, field: "rating", value: .number(Double(minRating - 1))))
         }
         guard !rules.isEmpty else { return nil }
         return SmartQuery(root: QueryExpr(group: .all, children: rules), sort: shuffleOrder ? "random" : nil, limit: limit)

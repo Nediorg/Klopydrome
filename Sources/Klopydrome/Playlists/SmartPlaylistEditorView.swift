@@ -9,18 +9,22 @@ struct SmartPlaylistEditorView: View {
     @Environment(\.dismiss) var dismiss
 
     @State var name: String = ""
-    @State var model = QueryEditorModel(root: QueryNode(.group(.all)))
+    @StateObject var model = QueryEditorModel(root: QueryNode(.group(.all)))
     @State var mode: EditorMode = .visual
+    @State var isSaving = false
     @State var jsonText: String = ""
     @State var jsonError: String?
-    @State var needsJSONSerialization = true
     @State var sort: SmartSort = .random
     @State var limitText: String = ""
+    @State var limitPercent: Int?
+    @State var offset: Int?
+    @State var refreshDelay: String?
     @State var descending = false
     @State var customSort: String?
     @State var orderText: String?
     @State var sortTouched = false
     @State var previewState: SmartPreviewState = .idle
+    @State var previewTask: Task<Void, Never>?
     @State var showingPreview = false
     @State var saveAsPresented = false
     @State var saveAsName = ""
@@ -66,7 +70,16 @@ struct SmartPlaylistEditorView: View {
     private static let maxEditorHeight: CGFloat = 640
 
     var hasUnsavedChanges: Bool {
-        Self.shouldConfirmDiscard(
+        if mode == .json {
+            guard let originalQuery else { return false }
+            if name != originalName { return true }
+            guard let data = jsonText.data(using: .utf8),
+                  let parsed = try? JSONDecoder().decode(SmartQuery.self, from: data) else {
+                return !jsonText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return parsed != originalQuery
+        }
+        return Self.shouldConfirmDiscard(
             name: name,
             query: visualQuery(),
             originalName: originalName,
@@ -88,8 +101,20 @@ struct SmartPlaylistEditorView: View {
         Group {
             switch initialLoadState {
             case .loading:
-                ProgressView("Loading rules…".localized)
-                    .controlSize(.large)
+                VStack(spacing: 0) {
+                    Spacer()
+                    ProgressView("Loading rules…".localized)
+                        .controlSize(.large)
+                    Spacer()
+                    Divider()
+                    HStack {
+                        Spacer()
+                        Button("Cancel".localized, role: .cancel) { dismissModal() }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+                }
             case .failed(let message):
                 ContentUnavailableView {
                     Label("Connection Failed".localized, systemImage: "exclamationmark.triangle")
@@ -98,6 +123,7 @@ struct SmartPlaylistEditorView: View {
                 } actions: {
                     HStack(spacing: 12) {
                         Button("Cancel".localized, role: .cancel) { dismissModal() }
+                            .keyboardShortcut(.cancelAction)
                         Button("Retry".localized) {
                             Task { await load() }
                         }
@@ -149,7 +175,6 @@ struct SmartPlaylistEditorView: View {
         .task(id: loadID) { await load() }
         .onReceive(model.objectWillChange) {
             hasChanges = true
-            needsJSONSerialization = true
             ruleCount = model.ruleCount()
         }
         .onChange(of: name) { _, _ in hasChanges = true }
@@ -226,8 +251,10 @@ struct SmartPlaylistEditorView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
     }
+}
 
-    private var editorBody: some View {
+private extension SmartPlaylistEditorView {
+    var editorBody: some View {
         Group {
             if mode == .visual {
                 visualEditor
@@ -237,7 +264,7 @@ struct SmartPlaylistEditorView: View {
         }
     }
 
-    private var visualEditor: some View {
+    var visualEditor: some View {
         ScrollView([.horizontal, .vertical]) {
             GroupRecursiveView(group: model.root, root: model.root, model: model, depth: 0)
                 .fixedSize(horizontal: true, vertical: false)
@@ -245,7 +272,7 @@ struct SmartPlaylistEditorView: View {
         }
     }
 
-    private var jsonEditor: some View {
+    var jsonEditor: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextEditor(text: $jsonText)
                 .font(.system(.body, design: .monospaced))
@@ -261,7 +288,7 @@ struct SmartPlaylistEditorView: View {
         .padding(20)
     }
 
-    private var footer: some View {
+    var footer: some View {
         HStack {
             if case .loading = previewState {
                 ProgressView()
@@ -271,7 +298,7 @@ struct SmartPlaylistEditorView: View {
                 preview()
             }
             .buttonStyle(.link)
-            .disabled(isLoading)
+            .disabled(isLoading || mode != .visual || !app.allowsNetworkRequests || app.navidrome == nil)
             .popover(isPresented: $showingPreview, arrowEdge: .bottom) {
                 previewContent
             }
@@ -286,17 +313,27 @@ struct SmartPlaylistEditorView: View {
             .keyboardShortcut(.cancelAction)
             if !isNew {
                 Button("Save As…".localized) { saveAsPresented = true }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(isSaveDisabled)
+            }
+            if isSaving {
+                ProgressView()
+                    .controlSize(.small)
             }
             Button((isNew ? "Create" : "Save").localized) { save() }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(isSaveDisabled)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
     }
 
+    var isSaveDisabled: Bool {
+        name.trimmingCharacters(in: .whitespaces).isEmpty || isSaving || !app.allowsNetworkRequests
+    }
+}
+
+extension SmartPlaylistEditorView {
     var isLoading: Bool {
         if case .loading = previewState { return true }
         return false

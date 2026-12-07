@@ -377,3 +377,54 @@ final class PlaylistCacheTests: XCTestCase {
         XCTAssertEqual(finalized.songCount, 1)
     }
 }
+
+extension PlaylistCacheTests {
+    func testLoadPlaylistWhileConnectingStaysLoadingInsteadOfIdleEmpty() {
+        let app = AppState()
+        app.connectionState = .connecting(attempt: 1)
+        let playlist = summary(count: 10)
+
+        app.loadPlaylistIfNeeded(playlist)
+
+        let state = app.playlistLoadState(for: playlist)
+        XCTAssertTrue(state?.isLoading == true)
+    }
+
+    func testCachedPlaylistDetailRejectsEmptyEntriesWhenSongCountIsNonZero() {
+        let app = AppState()
+        let playlist = summary(count: 5)
+        let poisoned = PlaylistDetail(
+            id: playlist.id,
+            name: playlist.name,
+            songCount: 5,
+            changed: playlist.changed,
+            entry: []
+        )
+        app.cachePlaylistDetail(poisoned)
+
+        XCTAssertNil(app.cachedPlaylistDetail(for: playlist))
+
+        let genuineEmpty = summary(count: 0)
+        let emptyDetail = PlaylistDetail(
+            id: genuineEmpty.id,
+            name: genuineEmpty.name,
+            songCount: 0,
+            changed: genuineEmpty.changed,
+            entry: []
+        )
+        app.cachePlaylistDetail(emptyDetail)
+
+        XCTAssertEqual(app.cachedPlaylistDetail(for: genuineEmpty), emptyDetail)
+    }
+
+    func testCancelEmptyLoadingPlaylistClearsStateInsteadOfLeavingIdle() {
+        let app = AppState()
+        var state = PlaylistLoadState(summary: summary(count: 5))
+        state.phase = .loading
+        app.playlistLoadStates["playlist"] = state
+
+        app.cancelPlaylistTask(for: "playlist")
+
+        XCTAssertNil(app.playlistLoadStates["playlist"])
+    }
+}

@@ -16,8 +16,10 @@ struct PlaylistsView: View {
 
     private let playlistPageSize = 100
     @State private var displayedPlaylistCount = 100
+    @State private var cachedFilteredPlaylists: [PlaylistSummary] = []
+    @State private var hasBuiltFilterCache = false
 
-    private var filteredPlaylists: [PlaylistSummary] {
+    private func rebuildFilteredPlaylists() {
         var list = playlists
         if favoritesOnly {
             list = list.filter { app.isFollowed($0) }
@@ -28,12 +30,15 @@ struct PlaylistsView: View {
                 ($0.displayName + " " + ($0.owner ?? "")).lowercased().contains(query)
             }
         }
-        return list
+        cachedFilteredPlaylists = list
+        hasBuiltFilterCache = true
     }
 
     var body: some View {
-        let filtered = filteredPlaylists
-        let visible = Array(filtered.prefix(displayedPlaylistCount))
+        let filtered = hasBuiltFilterCache
+            ? cachedFilteredPlaylists
+            : ((searchText.isEmpty && !favoritesOnly) ? playlists : cachedFilteredPlaylists)
+        let visible = filtered.prefix(displayedPlaylistCount)
         VStack(spacing: 0) {
             LibraryHeader(title: "All Playlists", searchText: $searchText) {
                 Picker("Show".localized, selection: $favoritesOnly) {
@@ -56,7 +61,6 @@ struct PlaylistsView: View {
                         Text("Create a playlist to see it here.".localized)
                     } actions: {
                         Button("Create Playlist".localized) {
-                            guard app.confirmOfflineAction() else { return }
                             app.openCreatePlaylist()
                         }
                     }
@@ -87,6 +91,7 @@ struct PlaylistsView: View {
                                             },
                                             onDelete: { confirmingDeleteID = playlist.id }
                                         )
+                                        .equatable()
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -117,9 +122,22 @@ struct PlaylistsView: View {
                 await load()
             }
         }
-        .task(id: app.isConnected) { await loadIfNeeded() }
-        .onChange(of: searchText) { displayedPlaylistCount = playlistPageSize }
-        .onChange(of: favoritesOnly) { displayedPlaylistCount = playlistPageSize }
+        .task(id: app.isConnected) {
+            rebuildFilteredPlaylists()
+            await loadIfNeeded()
+        }
+        .onChange(of: app.library.playlists) { rebuildFilteredPlaylists() }
+        .onChange(of: app.followedPlaylistIDs) {
+            if favoritesOnly { rebuildFilteredPlaylists() }
+        }
+        .onChange(of: searchText) {
+            displayedPlaylistCount = playlistPageSize
+            rebuildFilteredPlaylists()
+        }
+        .onChange(of: favoritesOnly) {
+            displayedPlaylistCount = playlistPageSize
+            rebuildFilteredPlaylists()
+        }
         .confirmationDialog(
             "Delete Playlist?".localized,
             isPresented: Binding(
@@ -216,7 +234,12 @@ struct PlaylistTile: View {
             } else {
                 CoverPresetView(preset: fallbackPreset, size: cardWidth, title: playlist.displayName)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
+                    .background {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .inset(by: 0.75)
+                            .fill(AMColor.background)
+                            .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
+                    }
             }
         } trailingBadge: {
             MediaCardFavoriteBadge(
@@ -229,32 +252,28 @@ struct PlaylistTile: View {
                 app.toggleFollow(playlist)
             }
         }
-        .onHover { inside in
-            let next = inside && !ScrollGate.shared.isScrolling
-            if hovering != next {
-                hovering = next
-            }
-        }
-        .onDisappear {
-            hovering = false
-        }
+        .scrollGatedHover($hovering)
         .overlay {
             if isDropTargeted && canAcceptDrop {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(AMColor.accent, lineWidth: 2)
             }
         }
-        .dropDestination(for: TrackDragPayload.self) { items, _ in
-            guard canAcceptDrop, let payload = items.first else { return false }
-            Task {
-                let songs = await app.resolveSongs(for: payload)
-                guard !songs.isEmpty else { return }
-                await app.addSongsCheckingDuplicates(songs, to: playlist)
+        .trackDropDestination(
+            isEnabled: canAcceptDrop,
+            isTargeted: { targeted in
+                isDropTargeted = canAcceptDrop && targeted
+            },
+            onDrop: { payload in
+                guard canAcceptDrop else { return false }
+                Task {
+                    let songs = await app.resolveSongs(for: payload)
+                    guard !songs.isEmpty else { return }
+                    await app.addSongsCheckingDuplicates(songs, to: playlist)
+                }
+                return true
             }
-            return true
-        } isTargeted: { targeted in
-            isDropTargeted = canAcceptDrop && targeted
-        }
+        )
         .contextMenu {
             PlaylistContextMenuItems(
                 playlist: playlist,
@@ -263,5 +282,11 @@ struct PlaylistTile: View {
                 onDelete: onDelete
             )
         }
+    }
+}
+
+extension PlaylistTile: Equatable {
+    static func == (lhs: PlaylistTile, rhs: PlaylistTile) -> Bool {
+        lhs.playlist == rhs.playlist && lhs.width == rhs.width
     }
 }

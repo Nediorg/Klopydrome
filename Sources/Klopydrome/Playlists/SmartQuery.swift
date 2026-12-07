@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import NavidromeClient
 
@@ -11,9 +12,7 @@ enum QueryOperator: String, CaseIterable, Hashable {
     case startsWith
     case endsWith
     case gt
-    case gte
     case lt
-    case lte
     case inTheRange
     case inTheLast
     case notInTheLast
@@ -35,9 +34,7 @@ enum QueryOperator: String, CaseIterable, Hashable {
         case .startsWith: return "starts with"
         case .endsWith: return "ends with"
         case .gt: return "greater than"
-        case .gte: return "not less than"
         case .lt: return "less than"
-        case .lte: return "not more than"
         case .inTheRange: return "in range"
         case .inTheLast: return "in the last (days)"
         case .notInTheLast: return "not in the last (days)"
@@ -52,6 +49,10 @@ enum QueryOperator: String, CaseIterable, Hashable {
 
     var expectsBoolean: Bool {
         self == .isMissing || self == .isPresent
+    }
+
+    var expectsDays: Bool {
+        self == .inTheLast || self == .notInTheLast
     }
 }
 
@@ -70,16 +71,18 @@ enum QueryGroupLogic: String, CaseIterable, Hashable {
 struct QueryValue: Equatable, Hashable {
     let text: String?
     let number: Double?
+    let bool: Bool?
     let range: [JSONValue]?
 
-    init(text: String) { self.text = text; self.number = nil; self.range = nil }
-    init(number: Double) { self.text = nil; self.number = number; self.range = nil }
-    init(range: [JSONValue]) { self.text = nil; self.number = nil; self.range = range }
+    init(text: String) { self.text = text; self.number = nil; self.bool = nil; self.range = nil }
+    init(number: Double) { self.text = nil; self.number = number; self.bool = nil; self.range = nil }
+    init(bool: Bool) { self.text = nil; self.number = nil; self.bool = bool; self.range = nil }
+    init(range: [JSONValue]) { self.text = nil; self.number = nil; self.bool = nil; self.range = range }
     init(json: JSONValue?) {
         switch json {
         case .string(let text): self = .init(text: text)
         case .number(let value): self = .init(number: value)
-        case .bool(let flag): self = .init(number: flag ? 1 : 0)
+        case .bool(let flag): self = .init(bool: flag)
         case .array(let items): self = .init(range: items)
         case nil: self = .init(text: "")
         }
@@ -88,6 +91,7 @@ struct QueryValue: Equatable, Hashable {
     static let emptyText = QueryValue(text: "")
 
     var displayText: String {
+        if let bool { return bool ? "yes".localized : "no".localized }
         if let number { return number.truncatedString }
         if let range {
             let parts = range.map(\.displayText).joined(separator: " … ")
@@ -97,12 +101,14 @@ struct QueryValue: Equatable, Hashable {
     }
 
     var isEmpty: Bool {
+        if bool != nil { return false }
         if let number { return number == 0 }
         if let range { return range.allSatisfy(\.isEmpty) }
         return text?.trimmingCharacters(in: .whitespaces).isEmpty ?? true
     }
 
     var jsonValue: JSONValue {
+        if let bool { return .bool(bool) }
         if let number { return .number(number) }
         if let range { return .array(range) }
         return .string(text ?? "")
@@ -111,7 +117,9 @@ struct QueryValue: Equatable, Hashable {
 
 extension Double {
     var truncatedString: String {
-        if self == rounded() { return String(Int(self)) }
+        if isFinite, self == rounded(), let exact = Int(exactly: self) {
+            return String(exact)
+        }
         return String(self)
     }
 }
@@ -133,8 +141,13 @@ final class QueryNode: Identifiable, ObservableObject {
         case rule(QueryRule)
     }
 
-    @Published var kind: Kind
-    @Published var children: [QueryNode] = []
+    @Published var kind: Kind {
+        didSet { didMutate.send(false) }
+    }
+    @Published var children: [QueryNode] = [] {
+        didSet { didMutate.send(true) }
+    }
+    let didMutate = PassthroughSubject<Bool, Never>()
 
     init(_ kind: Kind) { self.kind = kind }
 
@@ -171,7 +184,7 @@ final class QueryNode: Identifiable, ObservableObject {
 
 // MARK: - JSON wire model (server smart-playlist DSL)
 
-struct DynKey: CodingKey {
+private struct DynKey: CodingKey {
     var intValue: Int? { nil }
     init?(intValue: Int) { nil }
     var stringValue: String
@@ -238,9 +251,15 @@ struct QueryExpr: Codable, Equatable, Hashable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DynKey.self)
-        let metaKeys = ["sort", "limit", "limitPercent", "offset", "refreshDelay", "liveUpdate", "order"]
+        let metaKeys: Set<String> = [
+            "sort", "limit", "limitPercent", "offset", "refreshDelay", "liveUpdate", "order",
+            "name", "comment", "public"
+        ]
+        let knownExprKey = c.allKeys.first {
+            QueryGroupLogic(rawValue: $0.stringValue) != nil || QueryOperator(rawValue: $0.stringValue) != nil
+        }
         let keys = c.allKeys.filter { !metaKeys.contains($0.stringValue) }
-        guard let key = keys.first else {
+        guard let key = knownExprKey ?? keys.first else {
             throw DecodingError.dataCorrupted(
                 .init(codingPath: decoder.codingPath, debugDescription: "Empty expression"))
         }
@@ -272,24 +291,16 @@ struct QueryExpr: Codable, Equatable, Hashable {
             try sub.encode(value, forKey: DynKey(field))
         }
     }
+}
 
-    func matches(_ song: SubsonicSong) -> Bool {
-        if isGroup, let logic = groupLogic {
-            if children.isEmpty { return false }
-            switch logic {
-            case .all: return children.allSatisfy { $0.matches(song) }
-            case .any: return children.contains { $0.matches(song) }
-            }
+extension JSONValue {
+    var displayText: String {
+        switch self {
+        case .string(let text): return text
+        case .number(let value): return value.truncatedString
+        case .bool(let isOn): return isOn ? "yes".localized : "no".localized
+        case .array(let items): return items.map(\.displayText).joined(separator: " … ")
         }
-        guard let op, let field, let value else { return false }
-        if op != .isMissing && op != .isPresent,
-           case .string(let s) = value,
-           s.trimmingCharacters(in: .whitespaces).isEmpty {
-            return false
-        }
-        let actual = QueryField(dsl: field)?.value(from: song)
-        let expected = QueryValue(json: value)
-        return op.matches(actual: actual, expected: expected)
     }
 }
 
@@ -300,21 +311,23 @@ struct SmartQuery: Codable, Equatable, Hashable {
     var limitPercent: Int?
     var offset: Int?
     var refreshDelay: String?
+    var liveUpdate: Bool?
     var order: String?
 
     enum StaticKeys: String, CodingKey {
-        case sort, limit, limitPercent, offset, refreshDelay, order
+        case sort, limit, limitPercent, offset, refreshDelay, liveUpdate, order
     }
 
     init(root: QueryExpr, sort: String? = nil, limit: Int? = nil,
          limitPercent: Int? = nil, offset: Int? = nil, refreshDelay: String? = nil,
-         order: String? = nil) {
+         liveUpdate: Bool? = nil, order: String? = nil) {
         self.root = root
         self.sort = sort
         self.limit = limit
         self.limitPercent = limitPercent
         self.offset = offset
         self.refreshDelay = refreshDelay
+        self.liveUpdate = liveUpdate
         self.order = order
     }
 
@@ -325,6 +338,7 @@ struct SmartQuery: Codable, Equatable, Hashable {
         limitPercent = try meta.decodeIfPresent(Int.self, forKey: .limitPercent)
         offset = try meta.decodeIfPresent(Int.self, forKey: .offset)
         refreshDelay = try meta.decodeIfPresent(String.self, forKey: .refreshDelay)
+        liveUpdate = try meta.decodeIfPresent(Bool.self, forKey: .liveUpdate)
         order = try meta.decodeIfPresent(String.self, forKey: .order)
         root = try QueryExpr(from: decoder)
     }
@@ -336,6 +350,7 @@ struct SmartQuery: Codable, Equatable, Hashable {
         try meta.encodeIfPresent(limitPercent, forKey: .limitPercent)
         try meta.encodeIfPresent(offset, forKey: .offset)
         try meta.encodeIfPresent(refreshDelay, forKey: .refreshDelay)
+        try meta.encodeIfPresent(liveUpdate, forKey: .liveUpdate)
         try meta.encodeIfPresent(order, forKey: .order)
         try root.encode(to: encoder)
     }
