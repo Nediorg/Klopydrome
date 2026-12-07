@@ -64,7 +64,7 @@ struct OfflineMigration {
         }
     }
 
-    private static func quarantineFile(at url: URL, fileManager: FileManager) {
+    static func quarantineFile(at url: URL, fileManager: FileManager = .default) {
         let stamp = Int(Date().timeIntervalSince1970)
         let target = URL(fileURLWithPath: "\(url.path).corrupt-\(stamp)")
         try? fileManager.moveItem(at: url, to: target)

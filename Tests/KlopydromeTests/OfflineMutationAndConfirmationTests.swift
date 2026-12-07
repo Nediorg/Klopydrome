@@ -17,10 +17,12 @@ final class OfflineMutationAndConfirmationTests: XCTestCase {
         await store.recordRating(songID: "song-2", rating: 5)
 
         let initial = await store.currentMutations()
+        let songKey = OfflineMutations.starKey(id: "song-1", kind: .song)
+        let albumKey = OfflineMutations.starKey(id: "album-1", kind: .album)
         XCTAssertEqual(initial.stars.count, 2)
-        XCTAssertEqual(initial.stars["song-1"]?.isStarred, true)
-        XCTAssertEqual(initial.stars["song-1"]?.kind, .song)
-        XCTAssertEqual(initial.stars["album-1"]?.isStarred, false)
+        XCTAssertEqual(initial.stars[songKey]?.isStarred, true)
+        XCTAssertEqual(initial.stars[songKey]?.kind, .song)
+        XCTAssertEqual(initial.stars[albumKey]?.isStarred, false)
         XCTAssertEqual(initial.ratings["song-2"]?.rating, 5)
 
         // Reload fresh store from the same disk file
@@ -33,8 +35,8 @@ final class OfflineMutationAndConfirmationTests: XCTestCase {
         // Remove star and verify update persists
         await reloadedStore.removeStars(ids: ["song-1"])
         let afterRemove = await reloadedStore.currentMutations()
-        XCTAssertNil(afterRemove.stars["song-1"])
-        XCTAssertNotNil(afterRemove.stars["album-1"])
+        XCTAssertNil(afterRemove.stars[songKey])
+        XCTAssertNotNil(afterRemove.stars[albumKey])
 
         // Clear all mutations
         await reloadedStore.clear()
@@ -81,7 +83,8 @@ final class OfflineMutationAndConfirmationTests: XCTestCase {
         // Check queued mutations
         if let store = app.ensureOfflineMutationStore() {
             let mutations = await store.currentMutations()
-            XCTAssertEqual(mutations.stars["test-track-1"]?.isStarred, true)
+            let key = OfflineMutations.starKey(id: "test-track-1", kind: .song)
+            XCTAssertEqual(mutations.stars[key]?.isStarred, true)
             XCTAssertEqual(mutations.ratings["test-track-1"]?.rating, 4)
 
             // Clear in-memory overrides to simulate fresh app restart
@@ -262,8 +265,9 @@ final class OfflineMutationAndConfirmationTests: XCTestCase {
 
         if let store = app.ensureOfflineMutationStore() {
             let mutations = await store.currentMutations()
-            XCTAssertEqual(mutations.stars[testPlaylistID]?.isStarred, true)
-            XCTAssertEqual(mutations.stars[testPlaylistID]?.kind, .playlist)
+            let playlistKey = OfflineMutations.starKey(id: testPlaylistID, kind: .playlist)
+            XCTAssertEqual(mutations.stars[playlistKey]?.isStarred, true)
+            XCTAssertEqual(mutations.stars[playlistKey]?.kind, .playlist)
 
             // Simulate app restart / clear local state
             app.followedPlaylistIDs.removeAll()
@@ -297,15 +301,16 @@ final class OfflineMutationAndConfirmationTests: XCTestCase {
 
         app.pushStarToServer(client: client, id: "fail-star-1", kind: .song, willStar: true)
 
+        let starKey = OfflineMutations.starKey(id: "fail-star-1", kind: .song)
         for _ in 0..<20 {
             try? await Task.sleep(for: .milliseconds(50))
             let mutations = await store.currentMutations()
-            if mutations.stars["fail-star-1"] != nil { break }
+            if mutations.stars[starKey] != nil { break }
         }
 
         let mutations = await store.currentMutations()
-        XCTAssertEqual(mutations.stars["fail-star-1"]?.isStarred, true)
-        XCTAssertEqual(mutations.stars["fail-star-1"]?.kind, .song)
+        XCTAssertEqual(mutations.stars[starKey]?.isStarred, true)
+        XCTAssertEqual(mutations.stars[starKey]?.kind, .song)
         await store.clear()
     }
 

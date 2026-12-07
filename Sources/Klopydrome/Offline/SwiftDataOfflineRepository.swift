@@ -5,16 +5,25 @@ import NavidromeClient
 @ModelActor
 public actor SwiftDataOfflineRepository: OfflineRepository {
 
+    func saveContext() throws {
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            throw error
+        }
+    }
+
     public func saveTrack(_ song: SubsonicSong) async throws {
         _ = try findOrCreateTrack(from: song, isExplicitDownload: true)
-        try modelContext.save()
+        try saveContext()
     }
 
     public func removeTrack(id: String) async throws {
         let descriptor = FetchDescriptor<OfflineTrack>(predicate: #Predicate { $0.id == id })
         if let track = try modelContext.fetch(descriptor).first {
             modelContext.delete(track)
-            try modelContext.save()
+            try saveContext()
         }
     }
 
@@ -34,11 +43,22 @@ public actor SwiftDataOfflineRepository: OfflineRepository {
     public func saveAlbumDetail(_ detail: AlbumDetail) async throws {
         let albumID = detail.id
         let descriptor = FetchDescriptor<OfflineAlbum>(predicate: #Predicate { $0.id == albumID })
-        let album = try modelContext.fetch(descriptor).first ?? OfflineAlbum(
+        let existing = try modelContext.fetch(descriptor).first
+        let album = existing ?? OfflineAlbum(
             id: detail.id,
             title: detail.name ?? "Untitled".localized
         )
         updateAlbumMetadata(album, from: detail)
+
+        if existing == nil {
+            modelContext.insert(album)
+        }
+        if let artistIdentifier = album.artistID ?? album.artistName {
+            album.artist = try findOrCreateArtist(
+                id: artistIdentifier,
+                name: album.artistName ?? "Unknown Artist"
+            )
+        }
 
         if let songs = detail.song {
             let minimalTracks = songs.map { MinimalAlbumTrack(from: $0) }
@@ -46,8 +66,7 @@ public actor SwiftDataOfflineRepository: OfflineRepository {
             try linkDownloadedTracks(songIDs: Set(songs.map(\.id)), to: album)
         }
 
-        modelContext.insert(album)
-        try modelContext.save()
+        try saveContext()
     }
 
     public func fetchAlbumDetail(id: String) async throws -> AlbumDetail? {
@@ -123,7 +142,7 @@ public actor SwiftDataOfflineRepository: OfflineRepository {
         try deleteAll(OfflineTrack.self)
         try deleteAll(OfflineAlbum.self)
         try deleteAll(OfflineArtist.self)
-        try modelContext.save()
+        try saveContext()
     }
 
     private func deleteAll<T: PersistentModel>(_ type: T.Type) throws {
@@ -155,32 +174,45 @@ extension SwiftDataOfflineRepository {
         let artistIdentifier = song.artistId ?? song.albumArtistId ?? song.artist ?? "Unknown"
         track.artist = try findOrCreateArtist(id: artistIdentifier, from: song)
 
-        modelContext.insert(track)
+        if existing == nil {
+            modelContext.insert(track)
+        }
         return track
     }
 
     private func findOrCreateAlbum(id: String, from song: SubsonicSong) throws -> OfflineAlbum {
+        let artistIdentifier = song.albumArtistId ?? song.artistId ?? song.albumArtist ?? song.artist ?? "Unknown"
+        let artistName = song.albumArtist ?? song.artist ?? "Unknown Artist"
+
         let descriptor = FetchDescriptor<OfflineAlbum>(predicate: #Predicate { $0.id == id })
         if let existing = try modelContext.fetch(descriptor).first {
+            if existing.artist == nil {
+                existing.artist = try findOrCreateArtist(id: artistIdentifier, name: artistName)
+            }
             return existing
         }
         let album = OfflineAlbum(id: id, title: song.album ?? "Unknown Album".localized)
         album.artistName = song.albumArtist ?? song.artist
-        album.artistID = song.artistId
+        album.artistID = song.albumArtistId ?? song.artistId
         album.coverArt = song.coverArt
         album.year = song.year
         album.genre = song.genre
         modelContext.insert(album)
+        album.artist = try findOrCreateArtist(id: artistIdentifier, name: artistName)
         return album
     }
 
     private func findOrCreateArtist(id: String, from song: SubsonicSong) throws -> OfflineArtist {
+        let artistName = song.artist ?? song.albumArtist ?? "Unknown Artist"
+        return try findOrCreateArtist(id: id, name: artistName)
+    }
+
+    private func findOrCreateArtist(id: String, name: String) throws -> OfflineArtist {
         let descriptor = FetchDescriptor<OfflineArtist>(predicate: #Predicate { $0.id == id })
         if let existing = try modelContext.fetch(descriptor).first {
             return existing
         }
-        let artistName = song.artist ?? song.albumArtist ?? "Unknown Artist"
-        let artist = OfflineArtist(id: id, name: artistName)
+        let artist = OfflineArtist(id: id, name: name)
         artist.artistImageUrl = nil
         modelContext.insert(artist)
         return artist
@@ -221,7 +253,7 @@ extension SwiftDataOfflineRepository {
         album.duration = detail.duration ?? album.duration
         album.year = detail.year ?? album.year
         album.genre = detail.genre ?? album.genre
-        album.starred = detail.starred ?? album.starred
+        album.starred = detail.starred
         album.recordType = detail.recordType ?? album.recordType
         album.musicBrainzId = detail.musicBrainzId ?? album.musicBrainzId
         album.updatedAt = Date()

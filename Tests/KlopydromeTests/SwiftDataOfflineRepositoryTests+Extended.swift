@@ -217,4 +217,22 @@ extension SwiftDataOfflineRepositoryTests {
         let afterSummaries = try await repository.fetchPlaylists()
         XCTAssertTrue(afterSummaries.isEmpty)
     }
+
+    func testFetchPlaylistDetailPreservesReadonlyAndValidUntil() async throws {
+        let song = SubsonicSong(id: "track-smart-1", title: "Smart Track", duration: 200)
+        let smart = PlaylistDetail(
+            id: "pl-smart-ro",
+            name: "Smart List",
+            songCount: 1,
+            isReadonly: true,
+            validUntil: "smart",
+            entry: [song]
+        )
+        try await repository.savePlaylistDetail(smart)
+
+        let fetched = try await repository.fetchPlaylistDetail(id: "pl-smart-ro")
+        XCTAssertEqual(fetched?.isReadonly, true)
+        XCTAssertEqual(fetched?.validUntil, "smart")
+        XCTAssertEqual(fetched?.isSmart, true)
+    }
 }

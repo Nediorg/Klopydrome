@@ -16,14 +16,18 @@ extension SwiftDataOfflineRepository {
         let existing = try modelContext.fetch(FetchDescriptor<OfflinePlaylist>())
         let existingByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for playlist in playlists {
-            let model = existingByID[playlist.id] ?? OfflinePlaylist(
-                id: playlist.id,
-                name: playlist.name ?? "Untitled".localized
-            )
-            updatePlaylistMetadata(model, from: playlist)
-            modelContext.insert(model)
+            if let model = existingByID[playlist.id] {
+                updatePlaylistMetadata(model, from: playlist)
+            } else {
+                let model = OfflinePlaylist(
+                    id: playlist.id,
+                    name: playlist.name ?? "Untitled".localized
+                )
+                updatePlaylistMetadata(model, from: playlist)
+                modelContext.insert(model)
+            }
         }
-        try modelContext.save()
+        try saveContext()
     }
 
     public func removePlaylist(id: String) async throws {
@@ -34,23 +38,28 @@ extension SwiftDataOfflineRepository {
             }
             playlist.entries.removeAll()
             modelContext.delete(playlist)
-            try modelContext.save()
+            try saveContext()
         }
     }
 
     public func savePlaylistDetail(_ detail: PlaylistDetail) async throws {
         let playlistID = detail.id
         let desc = FetchDescriptor<OfflinePlaylist>(predicate: #Predicate { $0.id == playlistID })
-        let playlist = try modelContext.fetch(desc).first ?? OfflinePlaylist(
+        let existingPlaylist = try modelContext.fetch(desc).first
+        let playlist = existingPlaylist ?? OfflinePlaylist(
             id: detail.id,
             name: detail.name ?? "Untitled".localized
         )
         updatePlaylistMetadata(playlist, from: detail.summary)
-
-        for entry in playlist.entries {
-            modelContext.delete(entry)
+        if existingPlaylist == nil {
+            modelContext.insert(playlist)
         }
-        playlist.entries.removeAll()
+
+        let existingEntriesByID = Dictionary(
+            playlist.entries.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var retainedEntryIDs = Set<String>()
 
         if let songs = detail.entry {
             playlist.tracksSummaryData = try? JSONEncoder().encode(songs)
@@ -59,7 +68,9 @@ extension SwiftDataOfflineRepository {
             for (index, song) in songs.enumerated() {
                 guard let track = downloadedByID[song.id] else { continue }
                 let entryID = "\(detail.id)_\(index)"
-                let entry = OfflinePlaylistEntry(id: entryID, index: index)
+                retainedEntryIDs.insert(entryID)
+                let entry = existingEntriesByID[entryID] ?? OfflinePlaylistEntry(id: entryID, index: index)
+                entry.index = index
                 entry.playlist = playlist
                 entry.trackID = song.id
                 entry.fallbackTitle = song.title
@@ -73,14 +84,20 @@ extension SwiftDataOfflineRepository {
                 entry.fallbackGenre = song.genre
                 entry.track = track
 
-                modelContext.insert(entry)
+                if existingEntriesByID[entryID] == nil {
+                    modelContext.insert(entry)
+                }
             }
         } else {
             playlist.tracksSummaryData = nil
         }
 
-        modelContext.insert(playlist)
-        try modelContext.save()
+        for entry in playlist.entries where !retainedEntryIDs.contains(entry.id) {
+            modelContext.delete(entry)
+        }
+        playlist.entries.removeAll { !retainedEntryIDs.contains($0.id) }
+
+        try saveContext()
     }
 
     public func fetchPlaylistDetail(id: String) async throws -> PlaylistDetail? {
@@ -100,6 +117,8 @@ extension SwiftDataOfflineRepository {
             created: playlist.created,
             changed: playlist.changed,
             isPublic: playlist.isPublic,
+            isReadonly: playlist.isReadonly,
+            validUntil: playlist.validUntil,
             entry: songs
         )
     }
@@ -222,7 +241,7 @@ extension SwiftDataOfflineRepository {
 
     private func updatePlaylistMetadata(_ model: OfflinePlaylist, from summary: PlaylistSummary) {
         model.name = summary.name ?? model.name
-        model.comment = summary.comment ?? model.comment
+        model.comment = summary.comment
         model.owner = summary.owner ?? model.owner
         model.coverArt = summary.coverArt ?? model.coverArt
         model.songCount = summary.songCount ?? model.songCount
@@ -231,7 +250,7 @@ extension SwiftDataOfflineRepository {
         model.changed = summary.changed ?? model.changed
         model.isPublic = summary.isPublic ?? model.isPublic
         model.isReadonly = summary.isReadonly ?? model.isReadonly
-        model.validUntil = summary.validUntil ?? model.validUntil
+        model.validUntil = summary.validUntil
         model.updatedAt = Date()
     }
 

@@ -59,6 +59,10 @@ struct OfflineMutations: Codable, Equatable, Sendable {
     var ratings: [String: QueuedRatingAction] = [:]
     var playlists: [QueuedPlaylistAction] = []
 
+    static func starKey(id: String, kind: StarKind) -> String {
+        "\(kind.rawValue):\(id)"
+    }
+
     var isEmpty: Bool {
         stars.isEmpty && ratings.isEmpty && playlists.isEmpty
     }
@@ -125,9 +129,7 @@ actor OfflineMutationStore {
         do {
             return try JSONDecoder().decode(OfflineMutations.self, from: data)
         } catch {
-            let stamp = Int(Date().timeIntervalSince1970)
-            let quarantine = URL(fileURLWithPath: "\(url.path).corrupt-\(stamp)")
-            try? FileManager.default.moveItem(at: url, to: quarantine)
+            OfflineMigration.quarantineFile(at: url)
             return OfflineMutations()
         }
     }
@@ -137,7 +139,9 @@ actor OfflineMutationStore {
     }
 
     func recordStar(id: String, kind: StarKind, isStarred: Bool) {
-        mutations.stars[id] = QueuedStarAction(
+        let key = OfflineMutations.starKey(id: id, kind: kind)
+        mutations.stars.removeValue(forKey: id)
+        mutations.stars[key] = QueuedStarAction(
             id: id,
             kind: kind,
             isStarred: isStarred,
@@ -156,8 +160,16 @@ actor OfflineMutationStore {
     }
 
     func removeStars(ids: Set<String>) {
-        for id in ids {
-            mutations.stars.removeValue(forKey: id)
+        mutations.stars = mutations.stars.filter { key, action in
+            !ids.contains(key) && !ids.contains(action.id)
+        }
+        persist()
+    }
+
+    func removeStars(matching flushed: [String: Date]) {
+        guard !flushed.isEmpty else { return }
+        for (key, timestamp) in flushed where mutations.stars[key]?.timestamp == timestamp {
+            mutations.stars.removeValue(forKey: key)
         }
         persist()
     }
@@ -167,6 +179,36 @@ actor OfflineMutationStore {
             mutations.ratings.removeValue(forKey: id)
         }
         persist()
+    }
+
+    func removeRatings(matching flushed: [String: Date]) {
+        guard !flushed.isEmpty else { return }
+        for (songID, timestamp) in flushed where mutations.ratings[songID]?.timestamp == timestamp {
+            mutations.ratings.removeValue(forKey: songID)
+        }
+        persist()
+    }
+
+    func rewritePlaylistID(from tempID: String, to realID: String) {
+        var changed = false
+        mutations.playlists = mutations.playlists.map { action in
+            guard action.playlistID == tempID, action.type != .create else { return action }
+            changed = true
+            return QueuedPlaylistAction(
+                id: action.id,
+                type: action.type,
+                playlistID: realID,
+                playlistName: action.playlistName,
+                songIDs: action.songIDs,
+                indices: action.indices,
+                comment: action.comment,
+                isPublic: action.isPublic,
+                timestamp: action.timestamp
+            )
+        }
+        if changed {
+            persist()
+        }
     }
 
     func recordPlaylistAdd(playlistID: String, songIDs: [String]) {

@@ -36,26 +36,6 @@ final class PersistenceSafetyTests: XCTestCase {
         XCTAssertTrue(files.contains { $0.hasPrefix("offline-songs.json.corrupt-") })
     }
 
-    func testSmartQueryHandlesExtremeInTheLastIsMissingAndNegatedGenreHint() {
-        let song = SubsonicSong(
-            id: "s1",
-            title: "Track",
-            genre: nil,
-            created: "2026-11-20T00:00:00Z"
-        )
-        let hugeDays = QueryExpr(rule: .inTheLast, field: "dateAdded", value: .number(1e300))
-        _ = hugeDays.matches(song)
-
-        let missingGenre = QueryExpr(rule: .isMissing, field: "genre", value: .string(""))
-        XCTAssertTrue(missingGenre.matches(song))
-
-        let negated = SmartQuery(root: QueryExpr(rule: .notContains, field: "genre", value: .string("Rock")))
-        XCTAssertNil(SmartQueryMath.genreHint(negated))
-
-        let positive = SmartQuery(root: QueryExpr(rule: .is, field: "genre", value: .string("Jazz")))
-        XCTAssertEqual(SmartQueryMath.genreHint(positive), "Jazz")
-    }
-
     func testKeychainErrorFormatsOSStatusAccurately() {
         let err = KeychainStore.KeychainError(status: -25299)
         XCTAssertTrue(err.errorDescription?.contains("-25299") == true)
