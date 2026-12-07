@@ -20,7 +20,7 @@ struct PlayerLCDView: View {
             .onHover { isContainerHovered = $0 }
             .contextMenu {
                 if let song = currentSong {
-                    NowPlayingActionMenuItems(song: song)
+                    SongActionItems(app: app, song: song, selection: [song])
                 }
             }
     }
@@ -103,7 +103,7 @@ struct PlayerLCDView: View {
             }
             .contextMenu {
                 if let song {
-                    NowPlayingActionMenuItems(song: song)
+                    SongActionItems(app: app, song: song, selection: [song])
                 }
             }
             .animation(.snappy(duration: 0.15), value: coverHovered)
@@ -197,7 +197,7 @@ struct PlayerLCDView: View {
     }
 }
 
-struct TopTrailingControlsView: View {
+private struct TopTrailingControlsView: View {
     static let actionButtonSide: CGFloat = PlayerLCDMetrics.actionButtonSide
 
     @Environment(AppState.self) private var app
@@ -239,12 +239,13 @@ struct TopTrailingControlsView: View {
     }
 }
 
-struct NowPlayingEllipsisMenu: View {
+private struct NowPlayingEllipsisMenu: View {
+    @Environment(AppState.self) private var app
     let song: SubsonicSong
 
     var body: some View {
         Menu {
-            NowPlayingActionMenuItems(song: song)
+            SongActionItems(app: app, song: song, selection: [song])
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 11, weight: .medium))
@@ -264,15 +265,5 @@ struct NowPlayingEllipsisMenu: View {
         .contentShape(Rectangle())
         .help("More".localized)
         .accessibilityLabel("Song Actions".localized)
-    }
-}
-
-struct NowPlayingActionMenuItems: View {
-    @Environment(AppState.self) private var app
-
-    let song: SubsonicSong
-
-    var body: some View {
-        SongActionItems(app: app, song: song, selection: [song])
     }
 }

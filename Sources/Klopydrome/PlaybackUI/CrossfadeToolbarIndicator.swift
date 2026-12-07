@@ -53,7 +53,7 @@ struct CrossfadeToolbarIndicator: View {
 
     @ViewBuilder
     private func activeView(fadeInStart: CFAbsoluteTime) -> some View {
-        if Motion.enabled {
+        if #available(macOS 26.0, *), Motion.enabled {
             let paused = app.player.activeCrossfade?.pausedAt != nil
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: paused)) { _ in
                 let now = CFAbsoluteTimeGetCurrent()
@@ -68,6 +68,7 @@ struct CrossfadeToolbarIndicator: View {
             }
         } else {
             symbol(progress: nextMonotonicProgress(at: CFAbsoluteTimeGetCurrent()))
+                .transition(.opacity)
         }
     }
 

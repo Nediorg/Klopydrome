@@ -58,24 +58,3 @@ struct MatteVolumeSlider: View {
         .volumeSliderAccessibility(value: $value)
     }
 }
-
-extension View {
-    func volumeSliderAccessibility(value: Binding<Float>) -> some View {
-        focusable()
-            .onKeyPress(.leftArrow) {
-                value.wrappedValue = max(0, value.wrappedValue - 0.05)
-                return .handled
-            }
-            .onKeyPress(.rightArrow) {
-                value.wrappedValue = min(1, value.wrappedValue + 0.05)
-                return .handled
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Volume".localized)
-            .accessibilityValue(Double(value.wrappedValue).formatted(.percent.precision(.fractionLength(0))))
-            .accessibilityAdjustableAction { direction in
-                let delta: Float = direction == .increment ? 0.05 : -0.05
-                value.wrappedValue = min(max(value.wrappedValue + delta, 0), 1)
-            }
-    }
-}

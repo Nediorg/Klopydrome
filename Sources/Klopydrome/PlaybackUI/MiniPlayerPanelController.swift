@@ -6,18 +6,18 @@ import SwiftUI
 final class MiniPlayerPanelController: NSObject {
     static let shared = MiniPlayerPanelController()
 
-    private var panel: NSPanel?
+    var panel: NSPanel?
     private var contentHost: NSView?
     private var artworkHost: MiniPlayerHostingView<AnyView>?
     private var detailClipHost: NSView?
     private var detailHost: NSHostingView<AnyView>?
     private var detailCollapsedHeightConstraint: NSLayoutConstraint?
     private var detailBottomConstraint: NSLayoutConstraint?
-    private var detailHostHeightConstraint: NSLayoutConstraint?
-    private var configuredPanel: AppState.PlayerPanelTab?
+    private(set) var detailHostHeightConstraint: NSLayoutConstraint?
+    var configuredPanel: AppState.PlayerPanelTab?
     var userCompactSide: CGFloat = MiniPlayerLayout.compactSide
     var userDetailHeight: CGFloat = MiniPlayerLayout.panelHeight
-    private var isAnimatingDetailTransition = false
+    var isAnimatingDetailTransition = false
     private var transitionGeneration = 0
     private weak var app: AppState?
     private weak var mainWindow: NSWindow?
@@ -30,15 +30,17 @@ final class MiniPlayerPanelController: NSObject {
         if let coverArt = app.player.displaySong?.coverArt {
             MiniPlayerVariableBlurCache.shared.prewarmBlur(coverArt: coverArt, size: userCompactSide)
         }
-        let sourceWindow = NSApp.mainWindow === panel ? mainWindow : NSApp.mainWindow
+        let sourceWindow = resolveMainPlayerWindow()
         let shouldPositionPanel = panel == nil
         let panel = panel ?? makePanel(app: app)
         syncAppearance(with: app.serverConfig.theme)
         if shouldPositionPanel {
             position(panel, relativeTo: sourceWindow)
         }
-        mainWindow = sourceWindow
-        mainWindow?.orderOut(nil)
+        if let sourceWindow {
+            mainWindow = sourceWindow
+            sourceWindow.orderOut(nil)
+        }
         activate()
         NotificationCenter.default.post(name: .miniPlayerDidOpen, object: nil)
     }
@@ -59,6 +61,8 @@ final class MiniPlayerPanelController: NSObject {
     func toggle(app: AppState) {
         if isVisible {
             closeForLibraryNavigation()
+        } else if panel?.isMiniaturized == true {
+            activate()
         } else {
             show(app: app)
         }
@@ -120,14 +124,9 @@ final class MiniPlayerPanelController: NSObject {
             width: MiniPlayerLayout.minimumCompactSide,
             height: MiniPlayerLayout.minimumCompactSide
         )
-        let maxSize = NSSize(
-            width: MiniPlayerLayout.maximumCompactSide,
-            height: MiniPlayerLayout.maximumCompactSide + MiniPlayerLayout.panelHeight + 200
-        )
         panel.minSize = minSize
-        panel.maxSize = maxSize
         panel.contentMinSize = minSize
-        panel.contentMaxSize = maxSize
+        applyResizeBounds(for: panel, detailOpen: false)
     }
 
     private func position(_ panel: NSPanel, relativeTo sourceWindow: NSWindow?) {
@@ -166,39 +165,40 @@ final class MiniPlayerPanelController: NSObject {
     }
 
     private func presentDetail(_ kind: AppState.PlayerPanelTab, in panel: NSPanel) {
+        transitionGeneration += 1
+        let currentGeneration = transitionGeneration
+        isAnimatingDetailTransition = true
+        applyResizeBounds(for: panel, detailOpen: true)
+
         let currentFrame = panel.frame
-        let currentWidth = panel.contentRect(forFrameRect: currentFrame).width
+        let currentContentSize = panel.contentRect(forFrameRect: currentFrame).size
+        let currentWidth = currentContentSize.width
         let side = min(
             max(MiniPlayerLayout.minimumCompactSide, currentWidth > 0 ? currentWidth : userCompactSide),
             MiniPlayerLayout.maximumCompactSide
         )
         userCompactSide = side
+        let targetDetailHeight = clampedDetailHeight(
+            for: panel,
+            side: side,
+            currentFrame: currentFrame,
+            currentContent: currentContentSize
+        )
         installDetailHost(for: kind)
-        detailHostHeightConstraint?.constant = userDetailHeight
+        detailHostHeightConstraint?.constant = targetDetailHeight
         detailCollapsedHeightConstraint?.isActive = false
         detailBottomConstraint?.isActive = true
         detailClipHost?.isHidden = false
-        let targetSize = NSSize(width: side, height: side + userDetailHeight)
+        let targetSize = NSSize(width: side, height: side + targetDetailHeight)
         let targetFrame = panel.frameRect(forContentRect: NSRect(origin: .zero, size: targetSize))
 
         var originX = currentFrame.minX
         var originY = currentFrame.maxY - targetFrame.height
-
         if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
             originX = min(max(originX, visible.minX), visible.maxX - currentFrame.width)
             originY = min(max(originY, visible.minY), visible.maxY - targetFrame.height)
         }
-
-        let anchored = NSRect(
-            x: originX,
-            y: originY,
-            width: currentFrame.width,
-            height: targetFrame.height
-        )
-
-        transitionGeneration += 1
-        let currentGeneration = transitionGeneration
-        isAnimatingDetailTransition = true
+        let anchored = NSRect(x: originX, y: originY, width: currentFrame.width, height: targetFrame.height)
 
         contentHost?.layoutSubtreeIfNeeded()
         NSAnimationContext.runAnimationGroup { context in
@@ -208,13 +208,23 @@ final class MiniPlayerPanelController: NSObject {
             contentHost?.animator().layoutSubtreeIfNeeded()
         } completionHandler: { [weak self] in
             MainActor.assumeIsolated {
-                guard self?.transitionGeneration == currentGeneration else { return }
-                self?.isAnimatingDetailTransition = false
+                guard let self, self.transitionGeneration == currentGeneration else { return }
+                self.isAnimatingDetailTransition = false
+                guard self.configuredPanel != nil else { return }
+                let actual = panel.contentRect(forFrameRect: panel.frame).size
+                self.detailHostHeightConstraint?.constant = max(
+                    MiniPlayerLayout.minimumDetailHeight,
+                    actual.height - actual.width
+                )
             }
         }
     }
 
     private func dismissDetail(in panel: NSPanel) {
+        transitionGeneration += 1
+        let currentGeneration = transitionGeneration
+        isAnimatingDetailTransition = true
+
         let currentFrame = panel.frame
         let currentWidth = panel.contentRect(forFrameRect: currentFrame).width
         let side = min(
@@ -240,10 +250,6 @@ final class MiniPlayerPanelController: NSObject {
             height: targetFrame.height
         )
 
-        transitionGeneration += 1
-        let currentGeneration = transitionGeneration
-        isAnimatingDetailTransition = true
-
         contentHost?.layoutSubtreeIfNeeded()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = MiniPlayerLayout.panelAnimationDuration
@@ -260,6 +266,7 @@ final class MiniPlayerPanelController: NSObject {
                 self?.detailClipHost?.isHidden = true
                 self?.detailHost?.rootView = AnyView(EmptyView())
                 self?.contentHost?.layoutSubtreeIfNeeded()
+                self?.applyResizeBounds(for: panel, detailOpen: false)
             }
         }
     }
@@ -283,7 +290,8 @@ final class MiniPlayerPanelController: NSObject {
         detailClipHost.translatesAutoresizingMaskIntoConstraints = false
         contentHost.addSubview(detailClipHost, positioned: .below, relativeTo: artworkHost)
 
-        let detailHost = NSHostingView(rootView: rootView)
+        let detailHost = MiniPlayerDetailHostingView(rootView: rootView)
+        detailHost.sizingOptions = []
         detailHost.translatesAutoresizingMaskIntoConstraints = false
         detailClipHost.addSubview(detailHost)
 
@@ -291,8 +299,9 @@ final class MiniPlayerPanelController: NSObject {
         let detailBottomConstraint = detailClipHost.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor)
         detailBottomConstraint.isActive = false
 
+        // Keep below .windowSizeStayPut (500) so Auto Layout does not cap NSWindow vertical resize.
         let detailHostHeightConstraint = detailHost.heightAnchor.constraint(equalToConstant: userDetailHeight)
-        detailHostHeightConstraint.priority = NSLayoutConstraint.Priority(999)
+        detailHostHeightConstraint.priority = NSLayoutConstraint.Priority(490)
 
         NSLayoutConstraint.activate([
             detailClipHost.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
@@ -312,127 +321,7 @@ final class MiniPlayerPanelController: NSObject {
         self.detailHostHeightConstraint = detailHostHeightConstraint
     }
 
-    private func setTrafficLights(in panel: NSPanel, visible: Bool) {
-        [
-            NSWindow.ButtonType.closeButton,
-            .miniaturizeButton,
-            .zoomButton
-        ].forEach { panel.standardWindowButton($0)?.isHidden = !visible }
-    }
-
-    var isLiveResizing: Bool {
-        panel?.inLiveResize == true
-    }
-
-    var isCursorInsidePanel: Bool {
-        guard let panel, let content = panel.contentView else { return false }
-        if panel.inLiveResize { return true }
-        let point = content.convert(panel.mouseLocationOutsideOfEventStream, from: nil)
-        return content.bounds.insetBy(dx: -8, dy: -8).contains(point)
-    }
-}
-
-extension MiniPlayerPanelController {
-    func syncAppearance(with theme: AppTheme?) {
-        guard let panel else { return }
-        switch theme {
-        case .dark:
-            panel.appearance = NSAppearance(named: .darkAqua)
-        case .light:
-            panel.appearance = NSAppearance(named: .aqua)
-        case .system, nil:
-            panel.appearance = nil
-        }
-    }
-}
-
-extension MiniPlayerPanelController: NSWindowDelegate {
-    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
-        guard sender.inLiveResize, !isAnimatingDetailTransition else {
-            return frameSize
-        }
-        let requestedContentSize = sender.contentRect(
-            forFrameRect: NSRect(origin: .zero, size: frameSize)
-        ).size
-        let currentContentSize = sender.contentView?.bounds.size ?? requestedContentSize
-        let contentSize: NSSize
-        if configuredPanel != nil {
-            contentSize = MiniPlayerResizeGeometry.contentSize(
-                requested: requestedContentSize,
-                current: currentContentSize
-            )
-        } else {
-            contentSize = MiniPlayerResizeGeometry.collapsedSize(
-                requested: requestedContentSize,
-                current: currentContentSize
-            )
-        }
-        userCompactSide = contentSize.width
-        if configuredPanel != nil {
-            userDetailHeight = max(MiniPlayerLayout.minimumDetailHeight, contentSize.height - contentSize.width)
-            detailHostHeightConstraint?.constant = userDetailHeight
-        }
-        MiniPlayerResizeGeometry.lastDebugLine =
-            "req \(Int(requestedContentSize.width))×\(Int(requestedContentSize.height)) "
-            + "cur \(Int(currentContentSize.width))×\(Int(currentContentSize.height)) → "
-            + "\(Int(contentSize.width))×\(Int(contentSize.height))"
-        return sender.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize)).size
-    }
-
-    func windowDidResize(_ notification: Notification) {
-        guard let panel = (notification.object as? NSPanel) ?? self.panel, !isAnimatingDetailTransition else { return }
-        let contentSize = panel.contentRect(forFrameRect: panel.frame).size
-        let width = contentSize.width
-        if width >= MiniPlayerLayout.minimumCompactSide && width <= MiniPlayerLayout.maximumCompactSide {
-            userCompactSide = width
-        }
-        if configuredPanel != nil {
-            userDetailHeight = max(MiniPlayerLayout.minimumDetailHeight, contentSize.height - contentSize.width)
-            detailHostHeightConstraint?.constant = userDetailHeight
-        }
-    }
-
-    func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame: NSRect) -> NSRect {
-        guard let screen = window.screen ?? NSScreen.main else { return defaultFrame }
-        let visibleFrame = screen.visibleFrame
-        let targetSide = MiniPlayerLayout.maximumCompactSide
-        let currentContentSize = window.contentView?.bounds.size
-            ?? window.contentRect(forFrameRect: window.frame).size
-
-        let targetContentHeight: CGFloat
-        if configuredPanel != nil {
-            let currentDetailHeight = max(
-                MiniPlayerLayout.minimumDetailHeight,
-                currentContentSize.height - currentContentSize.width
-            )
-            targetContentHeight = targetSide + currentDetailHeight
-        } else {
-            targetContentHeight = targetSide
-        }
-
-        let targetContentSize = NSSize(width: targetSide, height: targetContentHeight)
-        let targetFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: targetContentSize)).size
-
-        var originX = window.frame.minX
-        var originY = window.frame.maxY - targetFrameSize.height
-
-        if originX + targetFrameSize.width > visibleFrame.maxX {
-            originX = visibleFrame.maxX - targetFrameSize.width
-        }
-        if originX < visibleFrame.minX {
-            originX = visibleFrame.minX
-        }
-        if originY < visibleFrame.minY {
-            originY = visibleFrame.minY
-        }
-        if originY + targetFrameSize.height > visibleFrame.maxY {
-            originY = visibleFrame.maxY - targetFrameSize.height
-        }
-
-        return NSRect(origin: NSPoint(x: originX, y: originY), size: targetFrameSize)
-    }
-
-    func windowWillClose(_ notification: Notification) {
+    func resetPanelState() {
         panel = nil
         contentHost = nil
         artworkHost = nil
@@ -450,6 +339,37 @@ extension MiniPlayerPanelController: NSWindowDelegate {
     }
 }
 
+extension MiniPlayerPanelController {
+    func setTrafficLights(in panel: NSPanel, visible: Bool) {
+        [
+            NSWindow.ButtonType.closeButton,
+            .miniaturizeButton,
+            .zoomButton
+        ].forEach { panel.standardWindowButton($0)?.isHidden = !visible }
+    }
+
+    var isLiveResizing: Bool {
+        panel?.inLiveResize == true
+    }
+
+    var isCursorInsidePanel: Bool {
+        guard let panel, let content = panel.contentView else { return false }
+        if panel.inLiveResize { return true }
+        let point = content.convert(panel.mouseLocationOutsideOfEventStream, from: nil)
+        return content.bounds.insetBy(dx: -8, dy: -8).contains(point)
+    }
+
+    func resolveMainPlayerWindow() -> NSWindow? {
+        if let activeMain = NSApp.mainWindow, activeMain !== panel, activeMain.isMainPlayerWindow {
+            return activeMain
+        }
+        if let existing = mainWindow {
+            return existing
+        }
+        return NSApp.windows.first { $0 !== panel && $0.isMainPlayerWindow }
+    }
+}
+
 extension Notification.Name {
     static let miniPlayerDidOpen = Notification.Name("miniPlayerDidOpen")
     static let miniPlayerDidClose = Notification.Name("miniPlayerDidClose")
@@ -457,4 +377,8 @@ extension Notification.Name {
 
 private final class MiniPlayerHostingView<Content: View>: NSHostingView<Content> {
     override var mouseDownCanMoveWindow: Bool { true }
+}
+
+private final class MiniPlayerDetailHostingView<Content: View>: NSHostingView<Content> {
+    override var mouseDownCanMoveWindow: Bool { false }
 }

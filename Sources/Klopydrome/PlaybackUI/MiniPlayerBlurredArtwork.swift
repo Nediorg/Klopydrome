@@ -37,8 +37,14 @@ final class MiniPlayerVariableBlurCache: @unchecked Sendable {
         return lock.withLock { cache.object(forKey: key) }
     }
 
+    static func bucketSide(for size: CGFloat) -> CGFloat {
+        let clamped = max(320, min(640, size))
+        return ceil(clamped / 64.0) * 64.0
+    }
+
     func prewarmBlur(coverArt: String, source: NSImage, size: CGFloat) {
-        let targetSize = CGSize(width: size, height: size)
+        let bucket = Self.bucketSide(for: size)
+        let targetSize = CGSize(width: bucket, height: bucket)
         let key = cacheKey(coverArt: coverArt, targetSize: targetSize)
         if lock.withLock({ cache.object(forKey: key) != nil }) {
             return
@@ -50,14 +56,15 @@ final class MiniPlayerVariableBlurCache: @unchecked Sendable {
     }
 
     func prewarmBlur(coverArt: String, size: CGFloat) {
-        let targetSize = CGSize(width: size, height: size)
+        let bucket = Self.bucketSide(for: size)
+        let targetSize = CGSize(width: bucket, height: bucket)
         let key = cacheKey(coverArt: coverArt, targetSize: targetSize)
         if lock.withLock({ cache.object(forKey: key) != nil }) {
             return
         }
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
-            let sourceBox = await CoverArtStore.shared.image(coverArt: coverArt, size: Int(size))
+            let sourceBox = await CoverArtStore.shared.image(coverArt: coverArt, size: Int(bucket))
             guard let sourceImage = sourceBox.image else { return }
             _ = self.renderBlur(coverArt: coverArt, source: sourceImage, targetSize: targetSize)
         }
@@ -199,13 +206,18 @@ struct MiniPlayerBlurredArtworkView: View {
     init(coverArt: String?, size: CGFloat) {
         self.coverArt = coverArt
         self.size = size
-        let targetSize = CGSize(width: size, height: size)
+        let bucket = MiniPlayerVariableBlurCache.bucketSide(for: size)
+        let targetSize = CGSize(width: bucket, height: bucket)
         let cached = coverArt.flatMap {
             MiniPlayerVariableBlurCache.shared.cached(coverArt: $0, targetSize: targetSize)
         }
         _blurredImage = State(initialValue: cached)
         _renderedCoverArt = State(initialValue: cached != nil ? coverArt : nil)
-        _renderedSize = State(initialValue: cached != nil ? Int(size) : 0)
+        _renderedSize = State(initialValue: cached != nil ? Int(bucket) : 0)
+    }
+
+    private var bucketSize: Int {
+        Int(MiniPlayerVariableBlurCache.bucketSide(for: size))
     }
 
     var body: some View {
@@ -235,32 +247,45 @@ struct MiniPlayerBlurredArtworkView: View {
         .frame(width: size, height: size)
         .allowsHitTesting(false)
         .animation(.easeInOut(duration: 0.28), value: renderedCoverArt)
-        .task(id: "\(coverArt ?? "")-\(Int(size))") {
+        .task(id: "\(coverArt ?? "")-\(bucketSize)") {
             await loadBlurredArtwork()
+        }
+    }
+
+    private func clearBlurredArtwork() {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            previousBlurredImage = nil
+            previousCoverArt = nil
+            blurredImage = nil
+            renderedCoverArt = nil
+            renderedSize = 0
         }
     }
 
     private func loadBlurredArtwork() async {
         guard let coverArt, !coverArt.isEmpty else {
-            withAnimation(.easeInOut(duration: 0.18)) {
-                previousBlurredImage = nil
-                previousCoverArt = nil
-                blurredImage = nil
-                renderedCoverArt = nil
-                renderedSize = 0
-            }
+            clearBlurredArtwork()
             return
         }
 
-        let currentSize = Int(size)
+        let currentSize = bucketSize
         if blurredImage != nil, renderedCoverArt == coverArt, renderedSize == currentSize {
             prewarmNeighbors()
             return
         }
 
-        let targetSize = CGSize(width: size, height: size)
-        guard let newBlur = await resolveBlur(coverArt: coverArt, targetSize: targetSize, pixelSize: currentSize),
-              !Task.isCancelled else { return }
+        if renderedCoverArt == coverArt, blurredImage != nil {
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else { return }
+        }
+
+        let targetSize = CGSize(width: CGFloat(currentSize), height: CGFloat(currentSize))
+        let resolvedBlur = await resolveBlur(coverArt: coverArt, targetSize: targetSize, pixelSize: currentSize)
+        guard !Task.isCancelled else { return }
+        guard let newBlur = resolvedBlur else {
+            clearBlurredArtwork()
+            return
+        }
 
         if renderedCoverArt == coverArt {
             blurredImage = newBlur
@@ -295,7 +320,7 @@ struct MiniPlayerBlurredArtworkView: View {
             return cached
         }
         let sourceBox = await CoverArtStore.shared.image(coverArt: coverArt, size: pixelSize)
-        guard let sourceImage = sourceBox.image else { return nil }
+        guard !Task.isCancelled, let sourceImage = sourceBox.image else { return nil }
         return await Task.detached(priority: .userInitiated) {
             MiniPlayerVariableBlurCache.shared.renderBlur(
                 coverArt: coverArt,

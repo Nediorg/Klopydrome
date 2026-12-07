@@ -1,5 +1,4 @@
 import AppKit
-import NavidromeClient
 import SwiftUI
 
 struct MiniPlayerTopControls: View {
@@ -40,6 +39,13 @@ struct MiniPlayerTopControls: View {
         .matteTopControlSurface()
         .animation(.easeOut(duration: 0.14), value: volumeBarExpanded)
         .animation(.easeOut(duration: 0.09), value: volumeSliderVisible)
+        .onChange(of: showingVolume) { _, isShowing in
+            guard !isShowing else { return }
+            volumeTransitionTask?.cancel()
+            volumeSliderVisible = false
+            volumeBarExpanded = false
+            secondaryControlsVisible = true
+        }
         .onDisappear {
             volumeTransitionTask?.cancel()
         }

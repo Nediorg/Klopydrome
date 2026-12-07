@@ -107,12 +107,12 @@ struct QueuePanelView: View {
                         }
                         if selectedTab == .upNext {
                             Color.clear
-                                .frame(height: 28)
+                                .frame(minHeight: 48)
                                 .contentShape(Rectangle())
                                 .modifier(PlaylistRowReorderModifier(
                                     isEnabled: true,
                                     onDrop: { payload in
-                                        handleDrop(payload, targetIndex: app.player.queue.count)
+                                        _ = handleDrop(payload, targetIndex: app.player.queue.count)
                                     }
                                 ))
                         }
@@ -121,10 +121,8 @@ struct QueuePanelView: View {
                     .padding(.vertical, 2)
                 }
                 .scrollIndicators(.automatic)
-                .dropDestination(for: TrackDragPayload.self) { items, _ in
-                    guard selectedTab == .upNext, let payload = items.first else { return false }
+                .trackDropDestination(isEnabled: selectedTab == .upNext) { payload in
                     handleDrop(payload, targetIndex: app.player.queue.count)
-                    return true
                 }
             }
         }
@@ -164,7 +162,10 @@ struct QueuePanelView: View {
                 .foregroundStyle(.secondary)
             Spacer()
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .trackDropDestination(isEnabled: selectedTab == .upNext) { payload in
+            handleDrop(payload, targetIndex: 0)
+        }
     }
 
     private func isCurrent(_ song: SubsonicSong) -> Bool {
@@ -196,15 +197,17 @@ struct QueuePanelView: View {
         return clamped
     }
 
-    private func handleDrop(_ payload: TrackDragPayload, targetIndex: Int) {
+    @discardableResult
+    private func handleDrop(_ payload: TrackDragPayload, targetIndex: Int) -> Bool {
         switch payload.kind {
         case .queueItem(let srcIndex, _):
             guard let destination = Self.queueMoveDestination(
                 from: srcIndex,
                 to: targetIndex,
                 count: app.player.queue.count
-            ) else { return }
+            ) else { return false }
             app.moveInQueue(fromOffsets: IndexSet(integer: srcIndex), toOffset: destination)
+            return true
         default:
             Task {
                 let songs = await app.resolveSongs(for: payload)
@@ -212,6 +215,7 @@ struct QueuePanelView: View {
                 app.insertIntoQueue(songs, at: targetIndex)
                 app.saveQueueToServer()
             }
+            return true
         }
     }
 }
@@ -221,7 +225,7 @@ private struct QueueRowDragDropModifier: ViewModifier {
     let index: Int
     let song: SubsonicSong
     let exportInfo: () -> TrackDragPayload.ExportInfo
-    let onDrop: (TrackDragPayload) -> Void
+    let onDrop: (TrackDragPayload) -> Bool
 
     @State private var isTargeted = false
 
@@ -234,13 +238,13 @@ private struct QueueRowDragDropModifier: ViewModifier {
                         TrackDragPayload.queueItem(index: index, songID: song.id, exportInfo: exportInfo())
                     }
                 )
-                .dropDestination(for: TrackDragPayload.self) { items, _ in
-                    guard let payload = items.first else { return false }
-                    onDrop(payload)
-                    return true
-                } isTargeted: { targeted in
-                    isTargeted = targeted
-                }
+                .trackDropDestination(
+                    isEnabled: true,
+                    isTargeted: { targeted in
+                        isTargeted = targeted
+                    },
+                    onDrop: onDrop
+                )
                 .overlay(alignment: .top) {
                     if isTargeted {
                         Rectangle()
@@ -374,7 +378,7 @@ struct QueueTrackRow: View {
             }
             SongActionItems(app: app, song: song, selection: [song])
         }
-        .onHover { hovering = $0 }
+        .scrollGatedHover($hovering)
         .accessibilityLabel(song.displayTitle)
     }
 }

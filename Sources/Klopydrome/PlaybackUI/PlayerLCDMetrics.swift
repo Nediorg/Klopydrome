@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import NavidromeClient
 
 enum PlayerLCDMetrics {
     static let lcdHeight: CGFloat = 42

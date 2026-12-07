@@ -112,14 +112,23 @@ struct MiniPlayerTransportControls: View {
 
 struct MiniPlayerTimeRow: View {
     @Environment(AppState.self) private var app
+    var isVisible: Bool = true
+    @State private var frozenElapsed = "0:00"
+    @State private var frozenRemaining = "-0:00"
 
     var body: some View {
         HStack {
-            Text(app.player.formattedCurrentTime())
+            Text(isVisible ? app.player.formattedCurrentTime() : frozenElapsed)
             Spacer()
-            Text(app.player.formattedRemainingTime())
+            Text(isVisible ? app.player.formattedRemainingTime() : frozenRemaining)
         }
         .font(.caption.monospacedDigit())
         .foregroundStyle(.white.opacity(0.62))
+        .onChange(of: isVisible) { _, visible in
+            if !visible {
+                frozenElapsed = app.player.formattedCurrentTime()
+                frozenRemaining = app.player.formattedRemainingTime()
+            }
+        }
     }
 }
