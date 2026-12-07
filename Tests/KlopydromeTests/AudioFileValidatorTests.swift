@@ -145,4 +145,46 @@ final class AudioFileValidatorTests: XCTestCase {
         let ttaURL = try makeFile(name: "valid.tta", content: tta)
         XCTAssertTrue(AudioFileValidator.isValidAudioFile(at: ttaURL))
     }
+
+    func testAcceptsDSFAndSilentUncompressedWAV() throws {
+        var dsf = Data([0x44, 0x53, 0x44, 0x20, 0x1C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        dsf.append(Data(repeating: 0x88, count: 10000))
+        XCTAssertTrue(AudioFileValidator.isValidAudioFile(at: try makeFile(name: "valid.dsf", content: dsf)))
+
+        var silentWav = Data([0x52, 0x49, 0x46, 0x46, 0x24, 0x08, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45])
+        silentWav.append(Data(repeating: 0x11, count: 30000))
+        silentWav.append(Data(repeating: 0x00, count: 16384))
+        silentWav.append(Data(repeating: 0x11, count: 30000))
+        XCTAssertTrue(AudioFileValidator.isValidAudioFile(at: try makeFile(name: "silent.wav", content: silentWav)))
+    }
+
+    func testAcceptsFLACPaddingID3PaddingM4AFreeBoxAndSilentCAF() throws {
+        // FLAC: STREAMINFO (34B) + PADDING (16KB zeros, isLast=true) + non-zero audio frames
+        var flac = Data([0x66, 0x4C, 0x61, 0x43])
+        flac.append(contentsOf: [0x00, 0x00, 0x00, 0x22])
+        flac.append(Data(repeating: 0x11, count: 34))
+        flac.append(contentsOf: [0x81, 0x00, 0x40, 0x00])
+        flac.append(Data(repeating: 0x00, count: 16384))
+        flac.append(Data(repeating: 0xAA, count: 80000))
+        XCTAssertTrue(AudioFileValidator.isValidAudioFile(at: try makeFile(name: "padded.flac", content: flac)))
+
+        // MP3 with 16KB ID3v2 zero padding (synchsafe size = 16384 -> 0x00 0x01 0x00 0x00)
+        var mp3 = Data([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00])
+        mp3.append(Data(repeating: 0x00, count: 16384))
+        mp3.append(Data(repeating: 0xBB, count: 80000))
+        XCTAssertTrue(AudioFileValidator.isValidAudioFile(at: try makeFile(name: "padded.mp3", content: mp3)))
+
+        // M4A with trailing 4KB free box (all zeros at size - 2048)
+        var m4a = Data([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x4D, 0x34, 0x41, 0x20])
+        m4a.append(Data(repeating: 0xCC, count: 80000))
+        m4a.append(Data(repeating: 0x00, count: 4096))
+        XCTAssertTrue(AudioFileValidator.isValidAudioFile(at: try makeFile(name: "trailing_free.m4a", content: m4a)))
+
+        // CAF uncompressed PCM with 16KB silence in the middle
+        var caf = Data([0x63, 0x61, 0x66, 0x66, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        caf.append(Data(repeating: 0x22, count: 30000))
+        caf.append(Data(repeating: 0x00, count: 16384))
+        caf.append(Data(repeating: 0x22, count: 30000))
+        XCTAssertTrue(AudioFileValidator.isValidAudioFile(at: try makeFile(name: "silent.caf", content: caf)))
+    }
 }

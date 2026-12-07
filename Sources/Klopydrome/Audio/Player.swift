@@ -40,7 +40,7 @@ final class Player {
     var currentIndex = 0
     var isPlaying = false
     var isCrossfading = false
-    var crossfadeStepProgress: Double = 0
+    @ObservationIgnored var crossfadeStepProgress: Double = 0
     @ObservationIgnored var lastMPVTimePosTimestamp: CFAbsoluteTime = 0
     @ObservationIgnored var lastCrossfadeCompletedNaturally = false
     @ObservationIgnored var remoteStreamRetryCount = 0
@@ -89,31 +89,32 @@ final class Player {
         }
     }
 
-    var onTrackRequest: ((SubsonicSong) -> Void)?
-    var onTrackPromoted: ((SubsonicSong) -> Void)?
+    @ObservationIgnored var onTrackRequest: ((SubsonicSong) -> Void)?
+    @ObservationIgnored var onTrackPromoted: ((SubsonicSong) -> Void)?
     @ObservationIgnored var onDiscordPresenceUpdate: (() -> Void)?
     @ObservationIgnored var onArtworkLoaded: ((String, NSImage) -> Void)?
-    var onTrackEnded: (() -> Void)?
-    var onTrackCrossfaded: ((SubsonicSong) -> Void)?
-    var onNextTrackPreloadRequest: ((SubsonicSong) -> URL?)?
-    var onStreamRecordFinished: ((MPVPlaybackEngine.StreamRecordCompletion) -> Void)?
-    var onLocalFilePlaybackFailed: ((SubsonicSong) -> Void)?
+    @ObservationIgnored var onTrackEnded: (() -> Void)?
+    @ObservationIgnored var onTrackCrossfaded: ((SubsonicSong) -> Void)?
+    @ObservationIgnored var onNextTrackPreloadRequest: ((SubsonicSong) -> URL?)?
+    @ObservationIgnored var onStreamRecordFinished: ((MPVPlaybackEngine.StreamRecordCompletion) -> Void)?
+    @ObservationIgnored var onLocalFilePlaybackFailed: ((SubsonicSong) -> Void)?
 
     @ObservationIgnored nonisolated(unsafe) var avPlayer: AVPlayer?
     enum EngineKind { case avPlayer, mpv }
     var engineKind: EngineKind = .mpv
     var mpvFallbackError: String?
-    var mpvEngine = MPVPlaybackEngine()
-    var currentSourceURL: URL?
-    var preloadedSourceURL: URL?
-    var preloadedNextSong: SubsonicSong?
-    var preloadedNextSongID: String?
+    @ObservationIgnored var mpvEngine = MPVPlaybackEngine()
+    @ObservationIgnored var currentSourceURL: URL?
+    @ObservationIgnored var preloadedSourceURL: URL?
+    @ObservationIgnored var preloadedNextSong: SubsonicSong?
+    @ObservationIgnored var preloadedNextSongID: String?
     var crossfadeEnabled = false
     var crossfadeDuration: Double = CrossfadeMath.defaultDuration
     var crossfadeApplyToAlbums = false
-    var crossfadeEngine: MPVPlaybackEngine?
-    var crossfadeNextSongID: String?
-    var crossfadeSourceURL: URL?
+    @ObservationIgnored var crossfadeEngine: MPVPlaybackEngine?
+    @ObservationIgnored var crossfadeNextSongID: String?
+    @ObservationIgnored var crossfadeSourceURL: URL?
+    @ObservationIgnored var crossfadeFailedSongID: String?
     var activeCrossfade: ActiveCrossfade?
     @ObservationIgnored var crossfadeTimer: Timer?
     @ObservationIgnored var crossfadePreloadTask: Task<Void, Never>?
@@ -121,8 +122,11 @@ final class Player {
     @ObservationIgnored var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
     @ObservationIgnored var skipNextSubmissionScrobble = false
     var replayGainMode: ReplayGainMode = .off
-    var replayGainPreampDB: Float = AutomixLoudness.defaultPreampDB
+    var replayGainPreampDB: Float = PlaybackLoudness.defaultPreampDB
     var silenceTrimMode: SilenceTrimMode = .off
+    var audioOutputDeviceUID: String?
+    var audioExclusiveMode = false
+    var mediaKeysEnabled = true
     let shuffleState = ShuffleState()
     @ObservationIgnored var timeObserverToken: Any?
     @ObservationIgnored var endObserver: NSObjectProtocol?
@@ -130,10 +134,10 @@ final class Player {
     @ObservationIgnored var itemStatusObserver: NSKeyValueObservation?
     @ObservationIgnored var timeControlStatusObserver: NSKeyValueObservation?
     @ObservationIgnored var heldSeekTargetTimestamp: CFAbsoluteTime = 0
-    var lastInfoSecond = -1
+    @ObservationIgnored var lastInfoSecond = -1
     @ObservationIgnored var nowPlayingArtworkTask: Task<Void, Never>?
     @ObservationIgnored var systemMediaActivationObserver: NSObjectProtocol?
-    var hasReportedFailure = false
+    @ObservationIgnored var hasReportedFailure = false
 
     var hasLoadedItem: Bool {
         engineKind == .mpv ? mpvEngine.isLoaded : avPlayer?.currentItem != nil
@@ -158,29 +162,35 @@ final class Player {
     @ObservationIgnored var seekRequestID = 0
 
     var shouldTrustMPVEngineDuration: Bool {
-        guard engineKind == .mpv, mpvStreamOffset == 0, mpvEngine.duration > 0 else { return false }
+        shouldTrustMPVEngineDuration(mpvEngine.duration)
+    }
+
+    func shouldTrustMPVEngineDuration(_ candidateDuration: Double) -> Bool {
+        guard engineKind == .mpv, mpvStreamOffset == 0, candidateDuration > 0 else { return false }
         let meta = Double(currentSong?.duration ?? 0)
         guard meta > 0 else { return true }
         guard !currentSourceIsRemoteTranscode else { return false }
         let isSeekableOrLocal = mpvEngine.isSeekable
             || currentSourceURL == nil
             || currentSourceURL?.isFileURL == true
-        return isSeekableOrLocal && mpvEngine.duration >= meta * 0.8
+        return isSeekableOrLocal && candidateDuration >= meta * 0.8
     }
 
-    var trackDuration: Double {
-        if shouldTrustMPVEngineDuration {
-            return mpvEngine.duration
+    func effectiveDuration(mpvDuration: Double) -> Double {
+        if shouldTrustMPVEngineDuration(mpvDuration) {
+            return mpvDuration
         }
         let meta = Double(currentSong?.duration ?? 0)
         if meta > 0 { return meta }
-        return duration
+        return mpvDuration > 0 ? mpvDuration : duration
+    }
+
+    var trackDuration: Double {
+        effectiveDuration(mpvDuration: mpvEngine.duration)
     }
 
     init() {
         setUpMPVEngine()
-
-        setupRemoteCommands()
         setupSystemMediaLifecycle()
     }
 
@@ -253,14 +263,18 @@ final class Player {
 
     func startCurrent(autoPlay: Bool = true, recordHistory: Bool = true) {
         cancelCrossfade()
+        crossfadeFailedSongID = nil
+        resetRemoteStreamRecovery()
         currentSourceURL = nil
         guard let song = currentSong else { return }
         mpvLoadGeneration += 1
         if promotePreloadedMPVTrack(for: song, autoPlay: autoPlay, recordHistory: recordHistory) { return }
         resetPreloadedNext()
+        itemStatusObserver?.invalidate()
+        itemStatusObserver = nil
         avPlayer?.pause()
         avPlayer?.replaceCurrentItem(with: nil)
-        mpvEngine.stop()
+        mpvEngine.stop(releaseExclusive: !autoPlay)
         isPlaying = autoPlay
         lastError = nil
         hasReportedFailure = false
@@ -271,11 +285,17 @@ final class Player {
         mpvStreamOffset = 0
         resetSeekState()
         if recordHistory {
-            history.append(song)
-            if history.count > 500 { history.removeFirst(history.count - 500) }
+            appendHistory(song)
         }
         updateNowPlayingInfo()
         onTrackRequest?(song)
+    }
+
+    func appendHistory(_ song: SubsonicSong) {
+        history.append(song)
+        if history.count > 500 {
+            history.removeFirst(history.count - 500)
+        }
     }
 
     func clearHistory() {
@@ -288,10 +308,13 @@ final class Player {
 
     func playMPV(_ url: URL, streamRecordURL: URL? = nil) {
         cancelCrossfade()
+        crossfadeFailedSongID = nil
         resetRemoteStreamRecovery()
         mpvFallbackError = nil
         currentSourceURL = url
         engineKind = .mpv
+        itemStatusObserver?.invalidate()
+        itemStatusObserver = nil
         avPlayer?.pause()
         avPlayer?.replaceCurrentItem(with: nil)
         lastError = nil
@@ -312,7 +335,7 @@ final class Player {
 extension Player {
     private func setupRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
-        enableRemoteCommands(in: center)
+        setRemoteCommandsEnabled(true, in: center)
         remoteCommandTargets = [
             (center.playCommand, center.playCommand.addTarget { [weak self] _ in
                 Task { @MainActor in self?.resume() }
@@ -354,18 +377,44 @@ extension Player {
         }
     }
 
+    func configureMediaKeys(enabled: Bool) {
+        mediaKeysEnabled = enabled
+        let center = MPRemoteCommandCenter.shared()
+        if enabled {
+            if remoteCommandTargets.isEmpty {
+                setupRemoteCommands()
+            } else {
+                setRemoteCommandsEnabled(true, in: center)
+            }
+            updateNowPlayingInfo()
+        } else {
+            for (command, target) in remoteCommandTargets {
+                command.removeTarget(target)
+            }
+            remoteCommandTargets.removeAll()
+            setRemoteCommandsEnabled(false, in: center)
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
+        }
+    }
+
     func restoreSystemMediaControls() {
-        enableRemoteCommands(in: MPRemoteCommandCenter.shared())
+        guard mediaKeysEnabled else { return }
+        if remoteCommandTargets.isEmpty {
+            setupRemoteCommands()
+        } else {
+            setRemoteCommandsEnabled(true, in: MPRemoteCommandCenter.shared())
+        }
         updateNowPlayingInfo()
     }
 
-    private func enableRemoteCommands(in center: MPRemoteCommandCenter) {
-        center.playCommand.isEnabled = true
-        center.pauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.isEnabled = true
-        center.nextTrackCommand.isEnabled = true
-        center.previousTrackCommand.isEnabled = true
-        center.changePlaybackPositionCommand.isEnabled = true
+    private func setRemoteCommandsEnabled(_ enabled: Bool, in center: MPRemoteCommandCenter) {
+        center.playCommand.isEnabled = enabled
+        center.pauseCommand.isEnabled = enabled
+        center.togglePlayPauseCommand.isEnabled = enabled
+        center.nextTrackCommand.isEnabled = enabled
+        center.previousTrackCommand.isEnabled = enabled
+        center.changePlaybackPositionCommand.isEnabled = enabled
     }
 
     #if DEBUG

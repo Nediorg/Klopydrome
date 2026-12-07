@@ -179,9 +179,9 @@ final class CrossfadeTests: XCTestCase {
         let data = try JSONEncoder().encode(config)
         let decoded = try JSONDecoder().decode(ServerConfig.self, from: data)
 
-        XCTAssertTrue(decoded.effectiveAutomixEnabled)
-        XCTAssertEqual(decoded.effectiveAutomixFadeDuration, 7)
-        XCTAssertTrue(decoded.effectiveAutomixApplyToAlbums)
+        XCTAssertTrue(decoded.effectiveCrossfadeEnabled)
+        XCTAssertEqual(decoded.effectiveCrossfadeFadeDuration, 7)
+        XCTAssertTrue(decoded.effectiveCrossfadeApplyToAlbums)
     }
 
     func testShouldCrossfadeRejectsShortIncomingTrack() {
@@ -282,5 +282,33 @@ final class CrossfadeTests: XCTestCase {
 
         XCTAssertEqual(player.duration, 245, accuracy: 0.001)
         XCTAssertEqual(player.trackDuration, 245, accuracy: 0.001)
+    }
+
+    func testCompleteCrossfadeTriggersTrackEndedWhenIncomingAlreadyEnded() {
+        let player = Player()
+        let first = mockSong("1", duration: 180)
+        let second = mockSong("2", duration: 180)
+        player.queue = [first, second]
+        player.currentIndex = 0
+        player.isPlaying = true
+
+        let incoming = MPVPlaybackEngine()
+        incoming.isEnded = true
+        incoming.currentTimeValue = 180
+
+        player.crossfadeEngine = incoming
+        player.isCrossfading = true
+        player.activeCrossfade = ActiveCrossfade(successorID: "2", startTime: 0, duration: 5)
+
+        var crossfadedID: String?
+        var endedCount = 0
+        player.onTrackCrossfaded = { crossfadedID = $0.id }
+        player.onTrackEnded = { endedCount += 1 }
+
+        player.completeCrossfade()
+
+        XCTAssertEqual(crossfadedID, "1")
+        XCTAssertEqual(player.currentSong?.id, "2")
+        XCTAssertEqual(endedCount, 1)
     }
 }

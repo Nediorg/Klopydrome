@@ -24,6 +24,9 @@ extension Player {
         guard !songs.isEmpty else { return }
         let clampedIndex = min(max(index, 0), queue.count)
         queue.insert(contentsOf: songs, at: clampedIndex)
+        if shuffle {
+            shuffleState.originalQueue.append(contentsOf: songs)
+        }
         if clampedIndex <= currentIndex {
             currentIndex += songs.count
         }
@@ -41,20 +44,29 @@ extension Player {
             setQueue([])
             return
         }
-        let removingCurrent = valid.contains(currentIndex)
-        let preferredSuccessorID: String? = removingCurrent
-            ? queue.indices.dropFirst(currentIndex + 1).first(where: { !valid.contains($0) }).map { queue[$0].id }
+        let validSet = Set(valid)
+        let removingCurrent = validSet.contains(currentIndex)
+        let successorOldIndex: Int? = removingCurrent
+            ? queue.indices.dropFirst(currentIndex + 1).first(where: { !validSet.contains($0) })
             : nil
         let removedBeforeCurrent = valid.filter { $0 < currentIndex }.count
 
+        let removedSongs = valid.map { queue[$0] }
         for idx in valid.sorted(by: >) {
             queue.remove(at: idx)
         }
+        if shuffle {
+            for removedSong in removedSongs {
+                if let origIdx = shuffleState.originalQueue.firstIndex(where: { $0.id == removedSong.id }) {
+                    shuffleState.originalQueue.remove(at: origIdx)
+                }
+            }
+        }
 
         if removingCurrent {
-            if let preferredSuccessorID,
-               let newIndex = queue.firstIndex(where: { $0.id == preferredSuccessorID }) {
-                currentIndex = newIndex
+            if let successorOldIndex {
+                let removedBeforeSuccessor = valid.filter { $0 < successorOldIndex }.count
+                currentIndex = min(max(0, successorOldIndex - removedBeforeSuccessor), queue.count - 1)
             } else {
                 currentIndex = min(max(0, currentIndex - removedBeforeCurrent), queue.count - 1)
             }
@@ -82,11 +94,10 @@ extension Player {
 
     func move(fromOffsets offsets: IndexSet, toOffset destination: Int) {
         guard !queue.isEmpty else { return }
-        let currentID = currentSong?.id
-        var updated = queue
-        updated.move(fromOffsets: offsets, toOffset: destination)
-        queue = updated
-        if let currentID, let newIndex = queue.firstIndex(where: { $0.id == currentID }) {
+        var indexed = queue.enumerated().map { (offset: $0.offset, song: $0.element) }
+        indexed.move(fromOffsets: offsets, toOffset: destination)
+        queue = indexed.map(\.song)
+        if let newIndex = indexed.firstIndex(where: { $0.offset == currentIndex }) {
             currentIndex = newIndex
         }
         syncPreloadedNextWithQueue()

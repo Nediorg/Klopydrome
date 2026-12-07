@@ -11,6 +11,7 @@ struct ActiveCrossfade: Equatable {
     var startTime: CFAbsoluteTime
     let duration: Double
     var pausedAt: CFAbsoluteTime?
+    var bufferingPausedAt: CFAbsoluteTime?
 }
 
 enum CrossfadeMath {

@@ -15,7 +15,8 @@ extension Player {
                 try await mpvEngine.load(
                     url: url,
                     streamRecordURL: streamRecordURL,
-                    replayGain: self.currentSong?.replayGain
+                    replayGain: self.currentSong?.replayGain,
+                    autoPlay: self.isPlaying
                 )
                 guard self.mpvLoadGeneration == generation else { return }
                 self.isBuffering = self.isPlaying ? self.mpvEngine.isBuffering : false
@@ -166,17 +167,18 @@ extension Player {
         }
     }
 
-    private func recoverFromPrematureLocalEOFIfNeeded() -> Bool {
+    func recoverFromPrematureLocalEOFIfNeeded() -> Bool {
         guard let song = currentSong,
               currentSourceURL?.isFileURL == true else {
             return false
         }
-        let expectedDuration = trackDuration
+        let expectedDuration = effectiveDuration(mpvDuration: mpvEngine.lastEndedDuration)
         guard expectedDuration > 0 else { return false }
-        let reachedTime = max(currentTime, heldSeekTarget ?? 0)
+        let reachedTime = max(currentTime, max(heldSeekTarget ?? 0, mpvEngine.lastEndedReachedTime))
         let isSeekingMidTrack = (isSeekInFlight || heldSeekTarget != nil)
             && (reachedTime + 8.0 < expectedDuration)
-        let isGrosslyTruncated = reachedTime < expectedDuration * 0.75
+        let isGrosslyTruncated = silenceTrimMode == .off
+            && reachedTime < expectedDuration * 0.75
             && (expectedDuration - reachedTime) > 15.0
         guard isSeekingMidTrack || isGrosslyTruncated else { return false }
 

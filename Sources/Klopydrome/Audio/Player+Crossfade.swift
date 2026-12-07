@@ -14,7 +14,7 @@ extension Player {
     }
 
     func shouldCrossfade(to next: SubsonicSong) -> Bool {
-        guard crossfadeEnabled, engineKind == .mpv, repeatMode != .one else { return false }
+        guard crossfadeEnabled, !audioExclusiveMode, engineKind == .mpv, repeatMode != .one else { return false }
         if let nextDuration = next.duration, nextDuration > 0, Double(nextDuration) <= crossfadeDuration + 2 {
             return false
         }
@@ -126,10 +126,8 @@ extension Player {
         crossfadeTimer = nil
 
         let endedSong = currentSong
-        let retiring = mpvEngine
-        clearCallbacks(on: retiring)
-        retiring.stop()
-        retiring.destroyAsync()
+        let incomingEnded = incoming.isEnded
+        retireOutgoingEngine(mpvEngine)
 
         mpvEngine = incoming
         crossfadeEngine = nil
@@ -146,6 +144,8 @@ extension Player {
         currentSourceURL = crossfadeSourceURL
         crossfadeSourceURL = nil
         crossfadeNextSongID = nil
+        crossfadeFailedSongID = nil
+        resetRemoteStreamRecovery()
         mpvLoadGeneration += 1
         mpvStreamOffset = 0
         resetSeekState()
@@ -159,11 +159,15 @@ extension Player {
         activeCrossfade = nil
         crossfadeStepProgress = 0
         if let song = currentSong {
-            history.append(song)
-            if history.count > 500 { history.removeFirst(history.count - 500) }
+            appendHistory(song)
         }
         if let endedSong { onTrackCrossfaded?(endedSong) }
         updateNowPlayingInfo()
+        if incomingEnded {
+            if !recoverFromPrematureLocalEOFIfNeeded() && !recoverFromPrematureRemoteEOFIfNeeded() {
+                onTrackEnded?()
+            }
+        }
     }
 
     func pauseCrossfade() {
@@ -183,6 +187,7 @@ extension Player {
 
     private func prepareCrossfadeEngine(for song: SubsonicSong) {
         guard crossfadeNextSongID != song.id,
+              crossfadeFailedSongID != song.id,
               let url = onNextTrackPreloadRequest?(song) else {
             return
         }
@@ -191,19 +196,20 @@ extension Player {
         engine.replayGainMode = replayGainMode
         engine.replayGainPreampDB = replayGainPreampDB
         engine.silenceTrimMode = silenceTrimMode
+        engine.audioOutputDeviceUID = audioOutputDeviceUID
+        engine.audioExclusiveMode = audioExclusiveMode
         engine.volume = 0
-        engine.onFileLoaded = { [weak self] in
-            guard let self else { return }
+        engine.onFileLoaded = { [weak self, weak engine] in
+            guard let self, let engine, self.crossfadeEngine === engine else { return }
             self.evaluateCrossfade(at: self.currentTime)
         }
-        engine.onFailure = { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                if self.isCrossfading {
-                    self.cancelCrossfade()
-                } else {
-                    self.resetCrossfadePreload()
-                }
+        engine.onFailure = { [weak self, weak engine] _ in
+            guard let self, let engine, self.crossfadeEngine === engine else { return }
+            self.crossfadeFailedSongID = song.id
+            if self.isCrossfading {
+                self.cancelCrossfade()
+            } else {
+                self.resetCrossfadePreload()
             }
         }
         crossfadeEngine = engine
@@ -215,12 +221,18 @@ extension Player {
                   let self,
                   self.crossfadePreloadGeneration == generation,
                   let engine else { return }
-            try? await engine.load(url: url, streamRecordURL: nil, replayGain: song.replayGain)
+            do {
+                try await engine.load(url: url, streamRecordURL: nil, replayGain: song.replayGain)
+            } catch {
+                guard !Task.isCancelled, self.crossfadeEngine === engine else { return }
+                self.crossfadeFailedSongID = song.id
+                self.resetCrossfadePreload()
+            }
         }
     }
 
     private func startCrossfade(to next: SubsonicSong, remaining: Double) {
-        guard let incoming = crossfadeEngine, incoming.isLoaded else { return }
+        guard let incoming = crossfadeEngine, incoming.isLoaded, !incoming.isBuffering else { return }
         resetPreloadedNext()
         incoming.volume = 0
         incoming.play()
@@ -251,16 +263,30 @@ extension Player {
     }
 
     private func tickCrossfade() {
-        guard isCrossfading, isPlaying, let active = activeCrossfade, active.pausedAt == nil else { return }
+        guard isCrossfading, isPlaying, var active = activeCrossfade, active.pausedAt == nil else { return }
         if crossfadeEngine?.isEnded == true {
-            if crossfadeEngine?.isLoaded == true {
+            if (crossfadeEngine?.lastEndedReachedTime ?? 0) > 0 {
                 completeCrossfade()
             } else {
                 cancelCrossfade()
             }
             return
         }
-        let elapsed = CFAbsoluteTimeGetCurrent() - active.startTime
+        let now = CFAbsoluteTimeGetCurrent()
+        let anyBuffering = mpvEngine.isBuffering || (crossfadeEngine?.isBuffering == true)
+        if anyBuffering {
+            if active.bufferingPausedAt == nil {
+                active.bufferingPausedAt = now
+                activeCrossfade = active
+            }
+            return
+        }
+        if let bufferingPausedAt = active.bufferingPausedAt {
+            active.startTime += max(0, now - bufferingPausedAt)
+            active.bufferingPausedAt = nil
+            activeCrossfade = active
+        }
+        let elapsed = now - active.startTime
         let progress = elapsed / max(0.1, active.duration)
         let gains = CrossfadeMath.gains(progress: progress)
         mpvEngine.volume = outputGain * gains.outgoing
@@ -272,6 +298,26 @@ extension Player {
         if progress >= 1.0 {
             completeCrossfade()
         }
+    }
+
+    private func retireOutgoingEngine(_ retiring: MPVPlaybackEngine) {
+        let completedRecord = retiring.streamRecordIsContiguous ? retiring.streamRecordURL : nil
+        let reachedTime = retiring.currentTimeValue
+        let recordedDuration = retiring.duration
+        let recordHandler = retiring.onStreamRecordFinished
+        if completedRecord != nil {
+            retiring.streamRecordURL = nil
+        }
+        clearCallbacks(on: retiring)
+        retiring.stop()
+        if let completedRecord {
+            recordHandler?(MPVPlaybackEngine.StreamRecordCompletion(
+                url: completedRecord,
+                reachedTime: reachedTime,
+                streamDuration: recordedDuration
+            ))
+        }
+        retiring.destroyAsync()
     }
 
     private func clearCallbacks(on engine: MPVPlaybackEngine) {

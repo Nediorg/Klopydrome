@@ -23,6 +23,7 @@ extension Player {
         defer { updateNowPlayingInfo() }
         cancelCrossfade()
 
+        pendingSeekTime = nil
         if engineKind == .mpv {
             heldSeekTarget = clamped
             heldSeekTargetTimestamp = CFAbsoluteTimeGetCurrent()
@@ -52,16 +53,21 @@ extension Player {
         }
         if currentSourceIsRemoteTranscode {
             heldSeekTarget = clamped
+            heldSeekTargetTimestamp = CFAbsoluteTimeGetCurrent()
             setAVPTranscodeSeek(to: clamped)
             return
         }
+        performAVPlayerSeek(to: clamped, on: avPlayer)
+    }
+
+    private func performAVPlayerSeek(to clamped: Double, on avPlayer: AVPlayer) {
         heldSeekTarget = clamped
+        heldSeekTargetTimestamp = CFAbsoluteTimeGetCurrent()
         isSeekInFlight = true
         seekRequestID += 1
         let requestID = seekRequestID
         currentTime = clamped
-        let pipeTarget = clamped - mpvStreamOffset
-        let target = CMTime(seconds: max(0, pipeTarget), preferredTimescale: 600)
+        let target = CMTime(seconds: max(0, clamped - mpvStreamOffset), preferredTimescale: 600)
         avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.seekRequestID == requestID else { return }
@@ -137,6 +143,7 @@ extension Player {
             pending.cancel()
             remoteStreamRecoveryTask = nil
             remoteStreamRetryCount = max(0, remoteStreamRetryCount - 1)
+            isLoading = false
         }
         if engineKind == .mpv {
             mpvEngine.pause()
@@ -163,8 +170,11 @@ extension Player {
                     crossfadeEngine?.play()
                     resumeCrossfade()
                 }
-            } else if !isLoading {
+            } else if !isLoading && !mpvSeekRestartActive {
+                isPlaying = true
+                updateNowPlayingInfo()
                 onTrackRequest?(song)
+                return
             }
             isPlaying = true
             if isBuffering || isLoading {
@@ -173,11 +183,9 @@ extension Player {
             updateNowPlayingInfo()
             return
         }
-        guard let avPlayer else {
-            onTrackRequest?(song)
-            return
-        }
-        if avPlayer.currentItem == nil {
+        guard let avPlayer, avPlayer.currentItem != nil else {
+            isPlaying = true
+            updateNowPlayingInfo()
             onTrackRequest?(song)
             return
         }
@@ -191,6 +199,8 @@ extension Player {
         resetRemoteStreamRecovery()
         cancelCrossfade()
         resetPreloadedNext()
+        itemStatusObserver?.invalidate()
+        itemStatusObserver = nil
         avPlayer?.pause()
         avPlayer?.replaceCurrentItem(with: nil)
         mpvEngine.stop()
@@ -243,6 +253,12 @@ extension Player {
             seekToStartOrReset()
             pause()
         }
+    }
+
+    func skip(by seconds: Double) {
+        guard hasQueue, trackDuration > 0 else { return }
+        let baseTime = pendingSeekTime ?? currentTime
+        seek(to: min(max(baseTime + seconds, 0), trackDuration))
     }
 
     func previous() {

@@ -10,6 +10,7 @@ extension Player {
         let player = AVPlayer()
         player.automaticallyWaitsToMinimizeStalling = true
         player.volume = outputGain
+        player.audioOutputDeviceUniqueID = audioOutputDeviceUID
 
         timeObserverToken = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
@@ -80,10 +81,14 @@ extension Player {
         itemStatusObserver?.invalidate()
         itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor [weak self] in
-                guard let self, self.engineKind == .avPlayer else { return }
+                guard let self,
+                      self.engineKind == .avPlayer,
+                      item === self.avPlayer?.currentItem else { return }
                 if item.status == .readyToPlay {
                     self.isLoading = false
                     self.isBuffering = false
+                    self.mpvSeekRestartActive = false
+                    self.mpvRestartStepped = false
                     self.applyPendingSeekIfNeeded()
                     if self.isPlaying {
                         self.avPlayer?.play()
@@ -146,25 +151,37 @@ extension Player {
                 // New pipe not yet stepped — keep held target.
             } else if let held = heldSeekTarget {
                 let elapsed = CFAbsoluteTimeGetCurrent() - heldSeekTargetTimestamp
-                if display >= held - 0.25 || elapsed > 3.0 {
+                if abs(display - held) <= 1.0 || elapsed > 3.0 {
                     heldSeekTarget = nil
                     currentTime = display
-                } else if currentTime < held {
+                } else {
                     currentTime = held
                 }
             } else {
                 currentTime = display
             }
         }
-        if let item = avPlayer.currentItem, item.duration.isNumeric {
-            let rawDuration = item.duration.seconds
-            duration = rawDuration.isFinite && rawDuration > 0 ? rawDuration : 0
-        }
-        isBuffering = avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
-        if avPlayer.timeControlStatus == .playing { isLoading = false }
+        syncAVPlayerPlaybackState(avPlayer)
         if avPlayer.status == .failed || avPlayer.currentItem?.status == .failed {
             handleFailure(avPlayer.error ?? avPlayer.currentItem?.error)
         }
         reportNowPlayingSecond(display)
+    }
+
+    private func syncAVPlayerPlaybackState(_ avPlayer: AVPlayer) {
+        if let item = avPlayer.currentItem, item.duration.isNumeric {
+            let rawDuration = item.duration.seconds
+            let nextDuration = rawDuration.isFinite && rawDuration > 0 ? rawDuration : 0
+            if duration != nextDuration {
+                duration = nextDuration
+            }
+        }
+        let nextBuffering = avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        if isBuffering != nextBuffering {
+            isBuffering = nextBuffering
+        }
+        if avPlayer.timeControlStatus == .playing, isLoading {
+            isLoading = false
+        }
     }
 }

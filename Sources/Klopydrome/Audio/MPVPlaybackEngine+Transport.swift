@@ -11,36 +11,45 @@ extension MPVPlaybackEngine {
             appendedEntryID = nil
             return
         }
-        let fallbackDB = AutomixLoudness.fallbackGainDB(
-            mode: replayGainMode,
-            preampDB: replayGainPreampDB,
-            replayGain: replayGain
-        )
-        if let fallbackDB {
-            let opt = "replaygain-fallback=\(AutomixLoudness.formatDecibels(fallbackDB))"
-            appendedEntryID = mpvCommandEntryID(["loadfile", url.absoluteString, "append", "-1", opt])
-        } else {
-            appendedEntryID = mpvCommandEntryID(["loadfile", url.absoluteString, "append"])
-        }
+        let options = buildLoadfileOptions(streamRecordURL: nil, replayGain: replayGain)
+        appendedEntryID = mpvCommandEntryID(["loadfile", url.absoluteString, "append", "-1", options])
     }
 
     func clearAppended() {
+        let targetEntryID = appendedEntryID
         hasAppendedTrack = false
         appendedURL = nil
         appendedEntryID = nil
         appendedTrackReplayGain = nil
         didAdvanceToAppendedTrack = false
         guard mpv != nil else { return }
-        mpvCommand(["playlist-clear"])
+        if let targetEntryID, let index = playlistIndex(forEntryID: targetEntryID) {
+            mpvCommand(["playlist-remove", String(index)])
+        } else if let activeEntryID, currentPlaylistEntryID() == activeEntryID {
+            mpvCommand(["playlist-clear"])
+        }
     }
 
     func pruneFinishedHead() {
         didAdvanceToAppendedTrack = false
-        guard mpv != nil else { return }
-        mpvCommand(["playlist-clear"])
+        guard let headID = finishedHeadEntryID else { return }
+        guard mpv != nil else {
+            finishedHeadEntryID = nil
+            return
+        }
+        if headID != activeEntryID, let index = playlistIndex(forEntryID: headID) {
+            let currentPos = readInt64Property("playlist-pos")
+            if currentPos != index {
+                finishedHeadEntryID = nil
+                mpvCommand(["playlist-remove", String(index)])
+            }
+            return
+        }
+        finishedHeadEntryID = nil
     }
 
-    func skipToAppendedTrack(autoPlay: Bool) {
+    @discardableResult
+    func skipToAppendedTrack(autoPlay: Bool) -> Bool {
         clearStreamRecord(removeFile: true)
         let targetEntryID = appendedEntryID
         appendedEntryID = nil
@@ -49,31 +58,58 @@ extension MPVPlaybackEngine {
         currentTrackReplayGain = appendedTrackReplayGain
         appendedTrackReplayGain = nil
         didAdvanceToAppendedTrack = false
+        guard mpv != nil else {
+            isLoaded = false
+            isEnded = false
+            currentTimeValue = 0
+            duration = 0
+            isSeekable = false
+            return true
+        }
+        guard let targetEntryID else {
+            activeEntryID = nil
+            isLoaded = false
+            isEnded = false
+            return false
+        }
+        if currentPlaylistEntryID() == targetEntryID {
+            activeEntryID = targetEntryID
+            isEnded = false
+            isPlaying = autoPlay
+            setPaused(!autoPlay)
+            syncLoadedStateFromMPV(entryID: targetEntryID)
+            return true
+        }
+        guard let index = playlistIndex(forEntryID: targetEntryID) else {
+            activeEntryID = nil
+            isLoaded = false
+            isEnded = false
+            return false
+        }
+        activeEntryID = targetEntryID
         isLoaded = false
         isEnded = false
         currentTimeValue = 0
         duration = 0
         isSeekable = false
-        guard mpv != nil else { return }
-        selectAppendedPlaylistEntry(entryID: targetEntryID)
+        setInt64Property("playlist-pos", value: index)
         isPlaying = autoPlay
         setPaused(!autoPlay)
+        updateBuffering(autoPlay)
+        return true
     }
 
-    private func selectAppendedPlaylistEntry(entryID: Int64?) {
-        if let entryID {
-            activeEntryID = entryID
-            if currentPlaylistEntryID() == entryID {
-                return
-            }
-            if let index = playlistIndex(forEntryID: entryID) {
-                setInt64Property("playlist-pos", value: index)
-                return
-            }
-        } else {
-            activeEntryID = nil
+    private func syncLoadedStateFromMPV(entryID: Int64) {
+        guard let mpv else { return }
+        var d: Double = 0
+        if mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &d) >= 0, d.isFinite, d > 0 {
+            setDuration(d, entryID: entryID)
+            isLoaded = true
         }
-        mpvCommand(["playlist-next", "force"])
+        var seekFlag: Int32 = 0
+        if mpv_get_property(mpv, "seekable", MPV_FORMAT_FLAG, &seekFlag) >= 0 {
+            setSeekable(seekFlag != 0, entryID: entryID)
+        }
     }
 
     private func readInt64Property(_ name: String) -> Int64? {
@@ -114,7 +150,7 @@ extension MPVPlaybackEngine {
         setPaused(true)
     }
 
-    func stop() {
+    func stop(releaseExclusive: Bool = true) {
         clearStreamRecord(removeFile: true)
         activeEntryID = nil
         appendedEntryID = nil
@@ -128,6 +164,9 @@ extension MPVPlaybackEngine {
         isSeekable = false
         updateBuffering(false)
         mpvCommand(["stop"])
+        if releaseExclusive {
+            applyAudioExclusiveMode()
+        }
         currentTimeValue = 0
         duration = 0
     }
@@ -137,11 +176,11 @@ extension MPVPlaybackEngine {
         guard isLoaded else { return false }
         clearStreamRecord(removeFile: true)
         let clamped = max(0, seconds)
-        if isPlaying {
-            updateBuffering(true)
-        }
-        let status = mpvCommand(["seek", String(clamped), "absolute"])
+        let status = mpvCommand(["seek", String(clamped), "absolute+exact"])
         if status >= 0 {
+            if isPlaying {
+                updateBuffering(true)
+            }
             currentTimeValue = clamped
             return true
         }

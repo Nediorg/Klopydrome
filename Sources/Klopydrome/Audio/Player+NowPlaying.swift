@@ -8,17 +8,24 @@ extension Player {
         guard let song = displaySong else {
             nowPlayingArtworkTask?.cancel()
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
             return
         }
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: song.displayTitle,
-            MPMediaItemPropertyArtist: song.artist ?? "",
-            MPMediaItemPropertyPlaybackDuration: trackDuration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
-        ]
-        if let album = song.album { info[MPMediaItemPropertyAlbumTitle] = album }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        if mediaKeysEnabled {
+            var info: [String: Any] = [
+                MPMediaItemPropertyTitle: song.displayTitle,
+                MPMediaItemPropertyArtist: song.artist ?? "",
+                MPMediaItemPropertyPlaybackDuration: trackDuration,
+                MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+                MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            ]
+            if let album = song.album { info[MPMediaItemPropertyAlbumTitle] = album }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
+        } else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
+        }
 
         nowPlayingArtworkTask?.cancel()
         guard let coverArt = song.coverArt, !coverArt.isEmpty else { return }
@@ -30,6 +37,7 @@ extension Player {
                 self.onArtworkLoaded?(coverArt, image)
             }
             guard !Task.isCancelled,
+                  self.mediaKeysEnabled,
                   self.displaySong?.id == songID,
                   self.displaySong?.coverArt == coverArt,
                   let image = loaded.image,
@@ -44,15 +52,19 @@ extension Player {
 
     @inline(__always)
     func reportNowPlayingSecond(_ seconds: Double) {
-        let second = Int(seconds)
+        guard seconds.isFinite else { return }
+        let clamped = max(0, min(seconds, Double(Int.max)))
+        let second = Int(clamped)
         guard second != lastInfoSecond else { return }
         lastInfoSecond = second
-        if let info = MPNowPlayingInfoCenter.default().nowPlayingInfo {
-            var updated = info
-            updated[MPNowPlayingInfoPropertyElapsedPlaybackTime] = seconds
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
-        } else if displaySong != nil {
-            updateNowPlayingInfo()
+        if mediaKeysEnabled {
+            if let info = MPNowPlayingInfoCenter.default().nowPlayingInfo {
+                var updated = info
+                updated[MPNowPlayingInfoPropertyElapsedPlaybackTime] = seconds
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
+            } else if displaySong != nil {
+                updateNowPlayingInfo()
+            }
         }
         if isPlaying, second > 0, second.isMultiple(of: 15) {
             onDiscordPresenceUpdate?()

@@ -196,6 +196,35 @@ final class PlayerQueueTests: XCTestCase {
         XCTAssertEqual(player.queue.count, 3)
     }
 
+    func testMoveAndRemoveTrackExactCurrentIndexWithDuplicateSongIDs() {
+        let player = Player()
+        let dup = makeSong("dup")
+        let other = makeSong("other")
+        player.queue = [dup, other, dup]
+        player.currentIndex = 2
+
+        player.move(fromOffsets: IndexSet(integer: 1), toOffset: 0)
+        XCTAssertEqual(player.queue.map(\.id), ["other", "dup", "dup"])
+        XCTAssertEqual(player.currentIndex, 2)
+
+        player.removeBatch(at: IndexSet([0, 2]))
+        XCTAssertEqual(player.queue.map(\.id), ["dup"])
+        XCTAssertEqual(player.currentIndex, 0)
+    }
+
+    func testShuffledInsertAndRemoveMirrorOriginalQueue() {
+        let player = makeShufflePlayer()
+        player.setShuffleEnabled(true)
+        let added = makeShuffleSong("d1", album: "D", artist: "Artist D")
+        player.insert([added], at: 1)
+        let removedID = player.queue[2].id
+        player.remove(at: 2)
+
+        player.setShuffleEnabled(false)
+        XCTAssertTrue(player.queue.contains(where: { $0.id == "d1" }))
+        XCTAssertFalse(player.queue.contains(where: { $0.id == removedID }))
+    }
+
     private func assertContiguous(
         _ songs: [SubsonicSong],
         where predicate: (SubsonicSong) -> Bool,

@@ -129,4 +129,39 @@ final class GaplessPlaybackRegressionTests: XCTestCase {
         XCTAssertTrue(app.player.isPlaying)
         XCTAssertTrue(requestedIDs.isEmpty)
     }
+
+    func testApplyRestoredPlayQueueDoesNotRecordHistoryWhenInactive() {
+        let app = AppState()
+        app.player.clearHistory()
+        let song = mockSong("restored", duration: 180)
+        app.player.onTrackRequest = { _ in }
+
+        app.applyRestoredPlayQueue(entries: [song], targetIndex: 0, positionMs: 30_000)
+
+        XCTAssertTrue(app.player.history.isEmpty)
+        XCTAssertFalse(app.player.shuffle)
+    }
+
+    func testNonFiniteVolumeAndLoudnessInputsStayBounded() {
+        XCTAssertEqual(PlaybackVolume.outputGain(for: .nan), 0)
+        XCTAssertEqual(PlaybackVolume.outputGain(for: .infinity), 0)
+        XCTAssertEqual(PlaybackVolume.mpvControl(forOutputGain: .nan), 0)
+        XCTAssertEqual(PlaybackLoudness.clampPreamp(.nan), PlaybackLoudness.defaultPreampDB)
+        let gain = SubsonicReplayGain(trackGain: -3.0)
+        XCTAssertEqual(PlaybackLoudness.fallbackGainDB(mode: .track, preampDB: .nan, replayGain: gain), -3.0)
+    }
+
+    func testMPVBuildLoadfileOptionsIsolatesStreamRecordAndFallback() {
+        let engine = MPVPlaybackEngine()
+        engine.replayGainMode = .track
+        engine.replayGainPreampDB = 2.0
+        let url = URL(fileURLWithPath: "/tmp/record.flac")
+        let options = engine.buildLoadfileOptions(streamRecordURL: url, replayGain: nil)
+        XCTAssertTrue(options.contains("stream-record=/tmp/record.flac"))
+        XCTAssertTrue(options.contains("replaygain-fallback="))
+
+        let nextOptions = engine.buildLoadfileOptions(streamRecordURL: nil, replayGain: nil)
+        XCTAssertFalse(nextOptions.contains("/tmp/record.flac"))
+        XCTAssertTrue(nextOptions.contains("stream-record="))
+    }
 }

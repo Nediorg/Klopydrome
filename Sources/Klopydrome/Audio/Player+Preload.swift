@@ -57,7 +57,10 @@ extension Player {
         if mpvEngine.didAdvanceToAppendedTrack {
             mpvEngine.pruneFinishedHead()
         } else if mpvEngine.hasAppendedTrack {
-            mpvEngine.skipToAppendedTrack(autoPlay: autoPlay)
+            guard mpvEngine.skipToAppendedTrack(autoPlay: autoPlay) else {
+                resetPreloadedNext()
+                return false
+            }
         }
         applyPromotedTrackState(for: song, autoPlay: autoPlay, recordHistory: recordHistory)
         if nextTrackPreloadingEnabled, let next = nextSongForPreloading {
@@ -68,6 +71,8 @@ extension Player {
     }
 
     private func applyPromotedTrackState(for song: SubsonicSong, autoPlay: Bool, recordHistory: Bool) {
+        resetRemoteStreamRecovery()
+        crossfadeFailedSongID = nil
         currentSourceURL = preloadedSourceURL
         preloadedSourceURL = nil
         preloadedNextSong = nil
@@ -75,16 +80,19 @@ extension Player {
         mpvLoadGeneration += 1
         mpvStreamOffset = 0
         resetSeekState()
-        isLoading = false
+        isLoading = !mpvEngine.isLoaded
         isPlaying = autoPlay
+        isBuffering = autoPlay ? mpvEngine.isBuffering : false
         currentTime = 0
         duration = 0
         syncDurationFromMPVEngine()
         lastError = nil
         hasReportedFailure = false
+        if autoPlay && (isLoading || isBuffering) {
+            scheduleBufferingWatchdogIfNeeded()
+        }
         if recordHistory {
-            history.append(song)
-            if history.count > 500 { history.removeFirst(history.count - 500) }
+            appendHistory(song)
         }
         updateNowPlayingInfo()
     }
@@ -118,6 +126,9 @@ extension Player {
         }
         if crossfadeNextSongID != nil && crossfadeNextSongID != nextID {
             resetCrossfadePreload()
+        }
+        if crossfadeFailedSongID != nil && crossfadeFailedSongID != nextID {
+            crossfadeFailedSongID = nil
         }
         guard engineKind == .mpv, nextTrackPreloadingEnabled else { return }
         if let next, shouldCrossfade(to: next) {

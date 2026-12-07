@@ -38,7 +38,7 @@ extension MPVPlaybackEngine {
     }
 
     @MainActor func applyTimePos(_ pos: Double, entryID: Int64? = nil) {
-        guard shouldAcceptEvent(entryID: entryID) else { return }
+        guard pos.isFinite, shouldAcceptEvent(entryID: entryID) else { return }
         currentTimeValue = pos
         updateBuffering(isPausedForCache)
         onTimeUpdate?(pos)
@@ -60,16 +60,23 @@ extension MPVPlaybackEngine {
 
     @MainActor func handleStartFile(entryID: Int64) {
         if entryID == appendedEntryID {
+            let wasAlreadyPromoted = didAdvanceToAppendedTrack
+            finishedHeadEntryID = activeEntryID
             activeEntryID = entryID
             appendedEntryID = nil
             hasAppendedTrack = false
             appendedURL = nil
+            currentTrackReplayGain = appendedTrackReplayGain
+            appendedTrackReplayGain = nil
             didAdvanceToAppendedTrack = true
             isLoaded = false
             isEnded = false
             duration = 0
             currentTimeValue = 0
             isSeekable = false
+            if !wasAlreadyPromoted {
+                onTrackEnded?()
+            }
             return
         }
         guard shouldAcceptEvent(entryID: entryID) else { return }
@@ -81,6 +88,9 @@ extension MPVPlaybackEngine {
         guard shouldAcceptEvent(entryID: entryID) else { return }
         isLoaded = true
         isEnded = false
+        if finishedHeadEntryID != nil {
+            pruneFinishedHead()
+        }
         if let mpv {
             var d: Double = 0
             if mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &d) >= 0 {
@@ -112,6 +122,8 @@ extension MPVPlaybackEngine {
         let completedRecord = streamRecordIsContiguous ? streamRecordURL : nil
         let reachedTime = currentTimeValue
         let recordedDuration = duration
+        lastEndedReachedTime = reachedTime
+        lastEndedDuration = recordedDuration
         clearStreamRecord(removeFile: completedRecord == nil)
         if let completedRecord {
             onStreamRecordFinished?(MPVPlaybackEngine.StreamRecordCompletion(
@@ -124,9 +136,12 @@ extension MPVPlaybackEngine {
         duration = 0
         guard !isEnded else { return }
         if hasAppendedTrack {
+            finishedHeadEntryID = activeEntryID
             didAdvanceToAppendedTrack = true
             hasAppendedTrack = false
             appendedURL = nil
+            currentTrackReplayGain = appendedTrackReplayGain
+            appendedTrackReplayGain = nil
             activeEntryID = appendedEntryID
             appendedEntryID = nil
             onTrackEnded?()
@@ -139,12 +154,16 @@ extension MPVPlaybackEngine {
             isPausedForCache = false
             updateBuffering(false)
             onTrackEnded?()
+            if !isPlaying {
+                applyAudioExclusiveMode()
+            }
         }
     }
 
     static func mpvErrorIdentifier(_ code: Int32) -> String {
         switch code {
         case -13: return "loading_failed"
+        case -14: return "ao_init_failed"
         case -16: return "nothing_to_play"
         case -17: return "unknown_format"
         case -18: return "unsupported"
@@ -165,6 +184,7 @@ extension MPVPlaybackEngine {
         isPlaying = false
         isPausedForCache = false
         updateBuffering(false)
+        applyAudioExclusiveMode()
         onFailureCode?(Self.mpvErrorIdentifier(errorCode))
         onFailure?(L10n.format("format.mpv.openFailure", Int(errorCode)))
     }
@@ -180,7 +200,7 @@ final class EventPump: @unchecked Sendable {
         case pausedForCache = 4
     }
 
-    weak var engine: MPVPlaybackEngine?
+    @MainActor weak var engine: MPVPlaybackEngine?
     var mpv: OpaquePointer?
     let queue = DispatchQueue(label: "mpv.event")
     private let drainScheduled = OSAllocatedUnfairLock(initialState: false)
@@ -188,10 +208,19 @@ final class EventPump: @unchecked Sendable {
     var trackDuration: Double = 0
     private var currentEntryID: Int64?
 
-    func configure(mpv handle: OpaquePointer, engine: MPVPlaybackEngine) {
+    @MainActor
+    func attachEngine(_ engine: MPVPlaybackEngine) {
+        self.engine = engine
+    }
+
+    @MainActor
+    func detachEngine() {
+        self.engine = nil
+    }
+
+    func configure(mpv handle: OpaquePointer) {
         queue.sync {
             self.mpv = handle
-            self.engine = engine
             self.currentEntryID = nil
             self.lastTimeUpdate = 0
             self.trackDuration = 0
@@ -227,7 +256,6 @@ final class EventPump: @unchecked Sendable {
     func finish() {
         queue.sync {
             mpv = nil
-            engine = nil
             currentEntryID = nil
         }
     }

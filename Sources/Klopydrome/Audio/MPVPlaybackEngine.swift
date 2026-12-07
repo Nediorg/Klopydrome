@@ -31,6 +31,9 @@ final class MPVPlaybackEngine {
 
     var activeEntryID: Int64?
     var appendedEntryID: Int64?
+    var finishedHeadEntryID: Int64?
+    var lastEndedReachedTime: Double = 0
+    var lastEndedDuration: Double = 0
     var currentTrackReplayGain: SubsonicReplayGain?
     var appendedTrackReplayGain: SubsonicReplayGain?
 
@@ -42,12 +45,32 @@ final class MPVPlaybackEngine {
         didSet { applyReplayGain() }
     }
 
-    var replayGainPreampDB: Float = AutomixLoudness.defaultPreampDB {
+    var replayGainPreampDB: Float = PlaybackLoudness.defaultPreampDB {
         didSet { applyReplayGain() }
     }
 
     var silenceTrimMode: SilenceTrimMode = .off {
         didSet { applyAudioFilter() }
+    }
+
+    var audioOutputDeviceUID: String? {
+        didSet {
+            guard audioOutputDeviceUID != oldValue else { return }
+            applyAudioOutputDevice()
+        }
+    }
+
+    var audioExclusiveMode = false {
+        didSet {
+            guard audioExclusiveMode != oldValue else { return }
+            applyAudioExclusiveMode()
+        }
+    }
+
+    private var appliedExclusiveAudio = false
+
+    var shouldHoldExclusiveAudio: Bool {
+        audioExclusiveMode && isPlaying
     }
 
     var onTrackEnded: (() -> Void)?
@@ -80,9 +103,13 @@ final class MPVPlaybackEngine {
             try? FileManager.default.removeItem(at: url)
         }
         guard let mpv else { return }
+        let releaseExclusive = appliedExclusiveAudio
         mpv_set_wakeup_callback(mpv, nil, nil)
         pump.finish()
         mpv_terminate_destroy(mpv)
+        if releaseExclusive {
+            AudioOutputDevices.releaseHogModeIfHeld()
+        }
         if hasRetainedWakeupPump {
             hasRetainedWakeupPump = false
             Unmanaged.passUnretained(pump).release()
@@ -91,8 +118,11 @@ final class MPVPlaybackEngine {
 
     func destroyAsync() {
         isDestroyed = true
+        pump.detachEngine()
         guard let handle = mpv else { return }
         mpv = nil
+        let releaseExclusive = appliedExclusiveAudio
+        appliedExclusiveAudio = false
         mpv_set_wakeup_callback(handle, nil, nil)
         let localPump = pump
         let retained = hasRetainedWakeupPump
@@ -105,6 +135,9 @@ final class MPVPlaybackEngine {
             }
             localPump.finish()
             mpv_terminate_destroy(handle)
+            if releaseExclusive {
+                AudioOutputDevices.releaseHogModeIfHeld()
+            }
             if retained {
                 Unmanaged.passUnretained(localPump).release()
             }
@@ -119,23 +152,9 @@ final class MPVPlaybackEngine {
                           userInfo: [NSLocalizedDescriptionKey: "Failed to create mpv context".localized])
         }
         mpv = handle
-        pump.configure(mpv: handle, engine: self)
-        mpv_set_option_string(mpv, "vo", "null")
-        mpv_set_option_string(mpv, "ao", "coreaudio")
-        mpv_set_option_string(mpv, "audio-format", "float")
-        mpv_set_option_string(mpv, "input-media-keys", "no")
-        mpv_set_option_string(mpv, "gapless-audio", "yes")
-        mpv_set_option_string(mpv, "prefetch-playlist", "yes")
-        mpv_set_option_string(mpv, "terminal", "no")
-        mpv_set_option_string(mpv, "msg-level", "all=warn")
-        for option in AutomixLoudness.mpvOptions(
-            replayGainMode: replayGainMode,
-            preampDB: replayGainPreampDB,
-            silenceTrimMode: silenceTrimMode
-        ) where option.name != "af" {
-            mpv_set_option_string(mpv, option.name, option.value)
-        }
-        mpv_set_option_string(mpv, "pause", "yes")
+        pump.attachEngine(self)
+        pump.configure(mpv: handle)
+        configureAudioOptions(handle)
         configureNetworkOptions(handle)
 
         mpv_observe_property(mpv, EventPump.ObservedProperty.timePos.rawValue, "time-pos", MPV_FORMAT_DOUBLE)
@@ -148,6 +167,7 @@ final class MPVPlaybackEngine {
 
         if mpv_initialize(mpv) < 0 {
             mpv_set_wakeup_callback(mpv, nil, nil)
+            pump.detachEngine()
             pump.finish()
             mpv_terminate_destroy(mpv)
             mpv = nil
@@ -167,12 +187,21 @@ final class MPVPlaybackEngine {
         pump.scheduleDrain()
     }
 
-    func load(url: URL, streamRecordURL: URL? = nil, replayGain: SubsonicReplayGain? = nil) async throws {
+    func load(
+        url: URL,
+        streamRecordURL: URL? = nil,
+        replayGain: SubsonicReplayGain? = nil,
+        autoPlay: Bool = false
+    ) async throws {
+        isPlaying = autoPlay
         try ensureMpv()
         currentTrackReplayGain = replayGain
         configureStreamRecord(streamRecordURL)
         activeEntryID = nil
         appendedEntryID = nil
+        finishedHeadEntryID = nil
+        lastEndedReachedTime = 0
+        lastEndedDuration = 0
         hasAppendedTrack = false
         appendedURL = nil
         didAdvanceToAppendedTrack = false
@@ -182,19 +211,36 @@ final class MPVPlaybackEngine {
         isSeekable = false
         currentTimeValue = 0
         duration = 0
-        setPaused(!isPlaying)
+        setPaused(!autoPlay)
 
-        let fallbackDB = AutomixLoudness.fallbackGainDB(
+        let options = buildLoadfileOptions(streamRecordURL: streamRecordURL, replayGain: replayGain)
+        activeEntryID = mpvCommandEntryID(["loadfile", url.absoluteString, "replace", "-1", options])
+    }
+
+    func buildLoadfileOptions(streamRecordURL: URL?, replayGain: SubsonicReplayGain?) -> String {
+        let fallbackValue: String
+        if replayGainMode == .off {
+            fallbackValue = "0"
+        } else if let fallbackDB = PlaybackLoudness.fallbackGainDB(
             mode: replayGainMode,
             preampDB: replayGainPreampDB,
             replayGain: replayGain
-        )
-        if let fallbackDB {
-            let opt = "replaygain-fallback=\(AutomixLoudness.formatDecibels(fallbackDB))"
-            activeEntryID = mpvCommandEntryID(["loadfile", url.absoluteString, "replace", "-1", opt])
+        ) {
+            fallbackValue = PlaybackLoudness.formatDecibels(fallbackDB)
         } else {
-            activeEntryID = mpvCommandEntryID(["loadfile", url.absoluteString, "replace"])
+            fallbackValue = PlaybackLoudness.formatDecibels(PlaybackLoudness.clampPreamp(replayGainPreampDB))
         }
+        var parts = ["replaygain-fallback=\(fallbackValue)"]
+        if let path = streamRecordURL?.path, !path.isEmpty {
+            if path.contains(",") || path.contains("=") || path.contains("%") {
+                parts.append("stream-record=%\(path.utf8.count)%\(path)")
+            } else {
+                parts.append("stream-record=\(path)")
+            }
+        } else {
+            parts.append("stream-record=")
+        }
+        return parts.joined(separator: ",")
     }
 
     #if DEBUG
@@ -225,8 +271,6 @@ final class MPVPlaybackEngine {
         clearStreamRecord(removeFile: true)
         streamRecordURL = url
         streamRecordIsContiguous = url != nil
-        guard let mpv else { return }
-        mpv_set_property_string(mpv, "stream-record", url?.path ?? "")
     }
 
     func clearStreamRecord(removeFile: Bool) {
@@ -283,40 +327,104 @@ final class MPVPlaybackEngine {
 
     func setPaused(_ paused: Bool) {
         guard let mpv else { return }
+        if !paused {
+            applyAudioExclusiveMode()
+        }
         var flag: Int32 = paused ? 1 : 0
         mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &flag)
+        if paused {
+            applyAudioExclusiveMode()
+        }
     }
+}
 
-    private func applyReplayGain() {
+extension MPVPlaybackEngine {
+    func applyReplayGain() {
         guard let mpv else { return }
         mpv_set_property_string(mpv, "replaygain", replayGainMode.mpvValue)
-        let preamp = AutomixLoudness.formatDecibels(replayGainPreampDB)
+        let preamp = PlaybackLoudness.formatDecibels(replayGainPreampDB)
         mpv_set_property_string(mpv, "replaygain-preamp", replayGainMode == .off ? "0" : preamp)
         let fallback = replayGainMode == .off ? "0" : (
-            AutomixLoudness.fallbackGainDB(
+            PlaybackLoudness.fallbackGainDB(
                 mode: replayGainMode,
                 preampDB: replayGainPreampDB,
                 replayGain: currentTrackReplayGain
-            ).map { AutomixLoudness.formatDecibels($0) } ?? preamp
+            ).map { PlaybackLoudness.formatDecibels($0) } ?? preamp
         )
         mpv_set_property_string(mpv, "replaygain-fallback", fallback)
     }
 
-    private func applyAudioFilter() {
+    func applyAudioFilter() {
         guard let mpv else { return }
         let filter = silenceTrimMode.mpvAudioFilterOption() ?? ""
         mpv_set_property_string(mpv, "af", filter)
     }
 
-    private func applyVolume() {
+    func applyVolume() {
         guard let mpv else { return }
         let control = PlaybackVolume.mpvControl(forOutputGain: volume)
         var scaled = Double(control) * 100
         mpv_set_property(mpv, "volume", MPV_FORMAT_DOUBLE, &scaled)
     }
+
+    func applyAudioOutputDevice() {
+        guard let mpv else { return }
+        let wasExclusive = appliedExclusiveAudio
+        if wasExclusive {
+            mpv_set_property_string(mpv, "audio-exclusive", "no")
+            AudioOutputDevices.releaseHogModeIfHeld()
+        }
+        mpv_set_property_string(
+            mpv,
+            "audio-device",
+            AudioOutputDevices.resolvedMPVDeviceOption(for: audioOutputDeviceUID)
+        )
+        if wasExclusive {
+            mpv_set_property_string(mpv, "audio-exclusive", "yes")
+        }
+    }
+
+    func applyAudioExclusiveMode() {
+        guard let mpv else { return }
+        mpv_set_property_string(mpv, "gapless-audio", audioExclusiveMode ? "weak" : "yes")
+        let holdExclusive = shouldHoldExclusiveAudio
+        guard holdExclusive != appliedExclusiveAudio else { return }
+        appliedExclusiveAudio = holdExclusive
+        mpv_set_property_string(mpv, "audio-exclusive", holdExclusive ? "yes" : "no")
+        if !holdExclusive {
+            AudioOutputDevices.releaseHogModeIfHeld()
+        }
+    }
 }
 
 private extension MPVPlaybackEngine {
+    func configureAudioOptions(_ handle: OpaquePointer) {
+        mpv_set_option_string(handle, "vo", "null")
+        mpv_set_option_string(handle, "ao", "coreaudio")
+        mpv_set_option_string(
+            handle,
+            "audio-device",
+            AudioOutputDevices.resolvedMPVDeviceOption(for: audioOutputDeviceUID)
+        )
+        let holdExclusive = shouldHoldExclusiveAudio
+        appliedExclusiveAudio = holdExclusive
+        mpv_set_option_string(handle, "audio-exclusive", holdExclusive ? "yes" : "no")
+        mpv_set_option_string(handle, "audio-format", "float")
+        mpv_set_option_string(handle, "input-media-keys", "no")
+        mpv_set_option_string(handle, "gapless-audio", audioExclusiveMode ? "weak" : "yes")
+        mpv_set_option_string(handle, "prefetch-playlist", "yes")
+        mpv_set_option_string(handle, "terminal", "no")
+        mpv_set_option_string(handle, "msg-level", "all=warn")
+        for option in PlaybackLoudness.mpvOptions(
+            replayGainMode: replayGainMode,
+            preampDB: replayGainPreampDB,
+            silenceTrimMode: silenceTrimMode
+        ) where option.name != "af" {
+            mpv_set_option_string(handle, option.name, option.value)
+        }
+        mpv_set_option_string(handle, "pause", "yes")
+    }
+
     func configureNetworkOptions(_ handle: OpaquePointer) {
         mpv_set_option_string(
             handle,

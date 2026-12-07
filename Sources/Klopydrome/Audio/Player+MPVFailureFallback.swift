@@ -7,7 +7,11 @@ extension Player {
 
     func handleEngineFailure(_ message: String) {
         guard engineKind == .mpv, !hasReportedFailure else { return }
-        if let currentSong, currentSourceURL?.isFileURL == true {
+        if mpvFallbackError == "ao_init_failed", recoverFromAudioOutputInitFailure() {
+            return
+        }
+        if mpvFallbackError != "ao_init_failed",
+           let currentSong, currentSourceURL?.isFileURL == true {
             currentSourceURL = nil
             onLocalFilePlaybackFailed?(currentSong)
             return
@@ -30,7 +34,29 @@ extension Player {
         }
         resetRemoteStreamRecovery()
         resetSeekState()
+        mpvEngine.stop()
         reportFailure(message)
+    }
+
+    private func recoverFromAudioOutputInitFailure() -> Bool {
+        guard let sourceURL = currentSourceURL else { return false }
+        if mpvEngine.audioExclusiveMode {
+            audioExclusiveMode = false
+            mpvEngine.audioExclusiveMode = false
+            crossfadeEngine?.audioExclusiveMode = false
+        } else if mpvEngine.audioOutputDeviceUID != nil {
+            audioOutputDeviceUID = nil
+            mpvEngine.audioOutputDeviceUID = nil
+            crossfadeEngine?.audioOutputDeviceUID = nil
+        } else {
+            return false
+        }
+        mpvFallbackError = nil
+        lastError = nil
+        hasReportedFailure = false
+        isPlaying = true
+        loadMPVStream(url: sourceURL, streamRecordURL: nil)
+        return true
     }
 
     func resetRemoteStreamRecovery() {
@@ -90,16 +116,18 @@ extension Player {
               !url.isFileURL,
               !isCrossfading,
               !isScrubbing,
-              !isSeekInFlight else {
+              !isSeekInFlight,
+              silenceTrimMode == .off else {
             return false
         }
-        let expectedDuration = trackDuration
+        let expectedDuration = effectiveDuration(mpvDuration: mpvEngine.lastEndedDuration)
+        let reachedTime = max(currentTime, mpvEngine.lastEndedReachedTime)
         guard expectedDuration > 15.0,
-              currentTime > 1.0,
-              (expectedDuration - currentTime) > 8.0 else {
+              reachedTime > 1.0,
+              (expectedDuration - reachedTime) > 8.0 else {
             return false
         }
-        return recoverRemoteStreamIfPossible(at: currentTime)
+        return recoverRemoteStreamIfPossible(at: reachedTime)
     }
 
     @discardableResult
@@ -112,6 +140,8 @@ extension Player {
         }
         cancelBufferingWatchdog()
         remoteStreamRecoveryTask?.cancel()
+        resetPreloadedNext()
+        mpvEngine.stop(releaseExclusive: false)
         remoteStreamRetryCount += 1
         remoteStreamRecoveryAnchorTime = resumeTime
         hasReportedFailure = false
