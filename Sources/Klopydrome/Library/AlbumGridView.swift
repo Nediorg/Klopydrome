@@ -51,6 +51,8 @@ struct AlbumGridView: View {
     @State private var searchText = ""
     @State private var processedAlbums: [SubsonicAlbum] = []
     @State private var reprocessing = false
+    @State private var customSortAlbums: [SubsonicAlbum] = []
+    @State private var customSortAllLoaded = false
 
     private var displayAlbums: [SubsonicAlbum] {
         if !processedAlbums.isEmpty {
@@ -62,9 +64,10 @@ struct AlbumGridView: View {
         return []
     }
 
-    private var currentType: AlbumListType? { sort.asAlbumListType }
     @State private var searchTask: Task<Void, Never>?
     @State private var reprocessTask: Task<Void, Never>?
+    @State private var refreshTask: Task<Void, Never>?
+    @State private var loadMoreTask: Task<Void, Never>?
     @State private var reprocessGeneration = 0
 
     private let gap: CGFloat = 16
@@ -100,20 +103,25 @@ struct AlbumGridView: View {
 
             Group {
                 if let loadError {
-                    LibraryUnavailableView(title: "Failed to load".localized,
-                                           systemImage: "wifi.exclamationmark",
-                                           message: loadError,
-                                           retry: { Task { await refresh() } })
-                        .emptyStatePinnedToTop()
+                    DetailUnavailableView(
+                        title: "Failed to load".localized,
+                        systemImage: "wifi.exclamationmark",
+                        message: loadError,
+                        onRetry: { Task { await refresh() } }
+                    )
+                    .emptyStatePinnedToTop()
                 } else if loading && albums.isEmpty {
                     initialLoadingGrid
                 } else if albums.isEmpty {
-                    LibraryUnavailableView(title: "No Albums".localized,
-                                           systemImage: config.emptySystemImage,
-                                           message: config.emptyMessage.localized)
-                        .emptyStatePinnedToTop()
+                    DetailUnavailableView(
+                        title: "No Albums".localized,
+                        systemImage: config.emptySystemImage,
+                        message: config.emptyMessage.localized
+                    )
+                    .emptyStatePinnedToTop()
                 } else if displayAlbums.isEmpty {
-                    if reprocessing || (!app.library[keyPath: config.loaded] && loading) {
+                    let isLoaded = usesSharedCache ? app.library[keyPath: config.loaded] : !customSortAlbums.isEmpty
+                    if reprocessing || (!isLoaded && loading) {
                         initialLoadingGrid
                     } else {
                         ContentUnavailableView(
@@ -149,7 +157,7 @@ struct AlbumGridView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .refreshable { await refresh() }
-        .task(id: app.sessionGeneration) { await loadIfNeeded() }
+        .task(id: "\(app.sessionGeneration)|\(app.isOfflineSession)") { await loadIfNeeded() }
         .onReceive(NotificationCenter.default.publisher(for: .foregroundRefreshRequested)) { _ in
             if loadError != nil {
                 Task { await refresh() }
@@ -159,11 +167,30 @@ struct AlbumGridView: View {
         }
         .onChange(of: searchText) { scheduleReprocess() }
         .onChange(of: favoritesOnly) { reprocess() }
-        .onChange(of: sort) { Task { await handleSortChange() } }
+        .onChange(of: sort) {
+            refreshTask?.cancel()
+            loadMoreTask?.cancel()
+            refreshTask = Task { await handleSortChange() }
+        }
+        .onDisappear {
+            searchTask?.cancel()
+            reprocessTask?.cancel()
+            refreshTask?.cancel()
+            loadMoreTask?.cancel()
+        }
     }
 
-    private var albums: [SubsonicAlbum] { app.library[keyPath: config.albums] }
-    private var allLoaded: Bool { app.library[keyPath: config.allLoaded] }
+    private var usesSharedCache: Bool {
+        sort == config.defaultSort || app.client == nil || app.isOfflineSession
+    }
+
+    private var albums: [SubsonicAlbum] {
+        usesSharedCache ? app.playableAlbums(app.library[keyPath: config.albums]) : customSortAlbums
+    }
+
+    private var allLoaded: Bool {
+        usesSharedCache ? app.library[keyPath: config.allLoaded] : customSortAllLoaded
+    }
 
     private func loadIfNeeded() async {
         guard !app.library[keyPath: config.loaded] else {
@@ -197,8 +224,9 @@ struct AlbumGridView: View {
         let onlyFav = favoritesOnly
         let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
         let sortKind = sort
+        let sortLocally = sortKind.asAlbumListType == nil || app.client == nil || app.isOfflineSession
         var starredIDs: Set<String>?
-        if onlyFav { starredIDs = Set(base.filter { app.isStarred($0) }.map(\.id)) }
+        if onlyFav || sortKind == .favorite { starredIDs = Set(base.filter { app.isStarred($0) }.map(\.id)) }
 
         reprocessTask?.cancel()
         var snapshot: [SubsonicAlbum]? = base
@@ -206,7 +234,7 @@ struct AlbumGridView: View {
             guard !Task.isCancelled, let source = snapshot else { return }
             snapshot = nil
             let result = Self.compute(source, favoritesOnly: onlyFav, starredIDs: starredIDs,
-                                      query: query, sort: sortKind)
+                                      query: query, sort: sortKind, sortLocally: sortLocally)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard !Task.isCancelled, reprocessGeneration == generation else { return }
@@ -219,81 +247,142 @@ struct AlbumGridView: View {
     private func handleSortChange() async {
         reprocessTask?.cancel()
         searchTask?.cancel()
+        loadMoreTask?.cancel()
         isLoadingMore = false
         pageLoadError = nil
         loadError = nil
+        if app.client == nil || app.isOfflineSession {
+            loading = false
+            reprocess()
+            return
+        }
+        if sort == config.defaultSort, app.library[keyPath: config.loaded] {
+            loading = false
+            reprocess()
+            return
+        }
         loading = true
         reprocessing = true
         reprocessGeneration += 1
         processedAlbums = []
-        app.library[keyPath: config.albums] = []
-        app.library[keyPath: config.allLoaded] = false
-        app.library[keyPath: config.loaded] = false
+        if sort == config.defaultSort {
+            app.library[keyPath: config.albums] = []
+            app.library[keyPath: config.allLoaded] = false
+            app.library[keyPath: config.loaded] = false
+        } else {
+            customSortAlbums = []
+            customSortAllLoaded = false
+        }
         await refresh()
     }
 
     private func refresh() async {
-        guard let client = app.client else { return }
+        guard let client = app.client else {
+            loading = false
+            return
+        }
+        let requestedSort = sort
+        let requestedGeneration = app.sessionGeneration
         if albums.isEmpty { loading = true }
-        defer { loading = false }
+        defer {
+            if sort == requestedSort && app.sessionGeneration == requestedGeneration {
+                loading = false
+            }
+        }
         do {
             let fresh = try await client.getAlbumList2(
-                type: currentType ?? config.listType,
+                type: requestedSort.asAlbumListType ?? config.listType,
                 size: initialPageSize,
                 offset: 0
             )
+            guard !Task.isCancelled, sort == requestedSort, app.sessionGeneration == requestedGeneration else { return }
             loadError = nil
             pageLoadError = nil
-            app.library[keyPath: config.albums] = fresh
-            app.library[keyPath: config.loaded] = true
-            app.library[keyPath: config.allLoaded] = fresh.isEmpty || fresh.count < initialPageSize
-            if config.listType == .newest {
-                await app.persistRecentAlbumsToDisk()
-            } else if config.listType == .alphabeticalByName {
-                await app.persistAlbumsToDisk()
+            let uniqueFresh = fresh.uniqued()
+            let finished = fresh.isEmpty || fresh.count < initialPageSize
+            if requestedSort == config.defaultSort {
+                app.library[keyPath: config.albums] = uniqueFresh
+                app.library[keyPath: config.loaded] = true
+                app.library[keyPath: config.allLoaded] = finished
+                if config.listType == .newest {
+                    await app.persistRecentAlbumsToDisk()
+                } else if config.listType == .alphabeticalByName {
+                    await app.persistAlbumsToDisk()
+                }
+            } else {
+                customSortAlbums = uniqueFresh
+                customSortAllLoaded = finished
             }
         } catch {
+            guard !Task.isCancelled, sort == requestedSort, app.sessionGeneration == requestedGeneration else { return }
             if albums.isEmpty { loadError = error.localizedDescription }
         }
         reprocess()
     }
 
+    private func triggerLoadMore() {
+        guard !isLoadingMore, !allLoaded else { return }
+        loadMoreTask?.cancel()
+        loadMoreTask = Task { await loadMore() }
+    }
+
     private func loadMore() async {
         guard !isLoadingMore, !allLoaded, let client = app.client else { return }
+        let requestedSort = sort
+        let requestedGeneration = app.sessionGeneration
         isLoadingMore = true
         defer { isLoadingMore = false }
         var lastError: String?
         for attempt in 0..<3 {
             do {
                 let more = try await client.getAlbumList2(
-                    type: currentType ?? config.listType,
+                    type: requestedSort.asAlbumListType ?? config.listType,
                     size: pageSize,
                     offset: albums.count
                 )
+                guard !Task.isCancelled, sort == requestedSort, app.sessionGeneration == requestedGeneration else { return }
                 pageLoadError = nil
-                if more.isEmpty {
-                    app.library[keyPath: config.allLoaded] = true
-                } else {
-                    app.library[keyPath: config.albums].append(contentsOf: more)
-                    if more.count < pageSize { app.library[keyPath: config.allLoaded] = true }
-                }
+                appendLoadedPage(more, for: requestedSort)
                 reprocess()
                 return
             } catch {
                 lastError = error.localizedDescription
-                if Task.isCancelled { return }
+                if Task.isCancelled || sort != requestedSort || app.sessionGeneration != requestedGeneration { return }
                 if attempt < 2 {
                     let delay = UInt64(800_000_000 * (1 << attempt)) + UInt64.random(in: 0...200_000_000)
                     try? await Task.sleep(nanoseconds: delay)
-                    if Task.isCancelled { return }
+                    if Task.isCancelled || sort != requestedSort || app.sessionGeneration != requestedGeneration { return }
                 }
             }
         }
-        pageLoadError = lastError
+        if sort == requestedSort && app.sessionGeneration == requestedGeneration {
+            pageLoadError = lastError
+        }
     }
 }
 
 private extension AlbumGridView {
+    func appendLoadedPage(_ more: [SubsonicAlbum], for requestedSort: LibrarySort) {
+        if requestedSort == config.defaultSort {
+            if more.isEmpty {
+                app.library[keyPath: config.allLoaded] = true
+            } else {
+                let existingIDs = Set(app.library[keyPath: config.albums].map(\.id))
+                let uniqueMore = more.filter { !existingIDs.contains($0.id) }
+                app.library[keyPath: config.albums].append(contentsOf: uniqueMore)
+                if more.count < pageSize { app.library[keyPath: config.allLoaded] = true }
+            }
+            return
+        }
+        if more.isEmpty {
+            customSortAllLoaded = true
+        } else {
+            let existingIDs = Set(customSortAlbums.map(\.id))
+            let uniqueMore = more.filter { !existingIDs.contains($0.id) }
+            customSortAlbums.append(contentsOf: uniqueMore)
+            if more.count < pageSize { customSortAllLoaded = true }
+        }
+    }
     @ViewBuilder
     var paginationFooter: some View {
         if let pageLoadError {
@@ -319,7 +408,7 @@ private extension AlbumGridView {
             ProgressView()
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 16)
-                .onAppear { Task { await loadMore() } }
+                .onAppear { triggerLoadMore() }
         }
     }
 
@@ -337,7 +426,8 @@ private extension AlbumGridView {
         favoritesOnly: Bool,
         starredIDs: Set<String>?,
         query: String,
-        sort: LibrarySort
+        sort: LibrarySort,
+        sortLocally: Bool = false
     ) -> [SubsonicAlbum] {
         var list = source
         if favoritesOnly, let starred = starredIDs {
@@ -350,140 +440,15 @@ private extension AlbumGridView {
             }
         }
         guard !Task.isCancelled else { return [] }
-        if sort.asAlbumListType == nil {
+        if sortLocally || sort.asAlbumListType == nil {
             let descending: Bool = {
                 switch sort {
                 case .name, .artist, .genre, .id: return false
                 default: return true
                 }
             }()
-            return sortedAlbums(list, by: sort, descending: descending)
+            return sortedAlbums(list, by: sort, descending: descending, starredIDs: starredIDs)
         }
         return list
-    }
-}
-
-struct ExpandableAlbumShelf<HeaderAccessory: View>: View {
-    @Environment(AppState.self) private var app
-    @State private var isExpanded = false
-
-    let albums: [SubsonicAlbum]
-    var titleFont: Font = .title2.bold()
-    var cardWidth: CGFloat = 165
-    var gridSpacing: CGFloat = 16
-    var carouselSpacing: CGFloat = 16
-    var sectionSpacing: CGFloat = 12
-    var showsYear: Bool = false
-    var reservesTitleLines: Bool = false
-    var contentVerticalPadding: CGFloat = 4
-    var contentHorizontalPadding: CGFloat = 0
-    var resetID: AnyHashable?
-    @ViewBuilder var headerAccessory: () -> HeaderAccessory
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: sectionSpacing) {
-            header
-            if isExpanded {
-                grid
-                    .transition(.opacity)
-            } else {
-                carousel
-                    .transition(.opacity)
-            }
-        }
-        .animation(Motion.spring(Motion.expand), value: isExpanded)
-        .onChange(of: resetID) { _, _ in
-            isExpanded = false
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 6) {
-            Button {
-                isExpanded.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    Text("Albums".localized)
-                        .font(titleFont)
-                    Image(systemName: "chevron.right")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isExpanded ? "Collapse Albums".localized : "Show albums in grid".localized)
-            Spacer()
-            headerAccessory()
-        }
-    }
-
-    private var grid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth), spacing: gridSpacing)], spacing: gridSpacing) {
-            ForEach(albums) { album in
-                albumButton(album)
-            }
-        }
-        .padding(.vertical, contentVerticalPadding)
-        .padding(.horizontal, contentHorizontalPadding)
-    }
-
-    private var carousel: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: carouselSpacing) {
-                ForEach(albums) { album in
-                    albumButton(album)
-                }
-            }
-            .padding(.vertical, contentVerticalPadding)
-            .padding(.horizontal, contentHorizontalPadding)
-        }
-        .scrollClipDisabled()
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func albumButton(_ album: SubsonicAlbum) -> some View {
-        Button {
-            app.openAlbumInLibrary(album)
-        } label: {
-            AlbumCard(
-                album: album,
-                width: cardWidth,
-                showsYear: showsYear,
-                reservesTitleLines: reservesTitleLines
-            )
-            .equatable()
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-extension ExpandableAlbumShelf where HeaderAccessory == EmptyView {
-    init(
-        albums: [SubsonicAlbum],
-        titleFont: Font = .title2.bold(),
-        cardWidth: CGFloat = 165,
-        gridSpacing: CGFloat = 16,
-        carouselSpacing: CGFloat = 16,
-        sectionSpacing: CGFloat = 12,
-        showsYear: Bool = false,
-        reservesTitleLines: Bool = false,
-        contentVerticalPadding: CGFloat = 4,
-        contentHorizontalPadding: CGFloat = 0,
-        resetID: AnyHashable? = nil
-    ) {
-        self.albums = albums
-        self.titleFont = titleFont
-        self.cardWidth = cardWidth
-        self.gridSpacing = gridSpacing
-        self.carouselSpacing = carouselSpacing
-        self.sectionSpacing = sectionSpacing
-        self.showsYear = showsYear
-        self.reservesTitleLines = reservesTitleLines
-        self.contentVerticalPadding = contentVerticalPadding
-        self.contentHorizontalPadding = contentHorizontalPadding
-        self.resetID = resetID
-        self.headerAccessory = { EmptyView() }
     }
 }

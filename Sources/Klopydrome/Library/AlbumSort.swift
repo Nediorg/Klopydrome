@@ -34,7 +34,12 @@ enum AlbumSort: String, CaseIterable, Hashable, Identifiable {
 typealias LibrarySort = AlbumSort
 typealias ArtistAlbumSort = AlbumSort
 
-func sortedAlbums(_ source: [SubsonicAlbum], by sort: AlbumSort, descending: Bool) -> [SubsonicAlbum] {
+func sortedAlbums(
+    _ source: [SubsonicAlbum],
+    by sort: AlbumSort,
+    descending: Bool,
+    starredIDs: Set<String>? = nil
+) -> [SubsonicAlbum] {
     switch sort {
     case .release:
         return source.sorted { compareRelease($0, $1, descending: descending) }
@@ -51,7 +56,7 @@ func sortedAlbums(_ source: [SubsonicAlbum], by sort: AlbumSort, descending: Boo
     case .genre:
         return source.sorted { compareStringField($0.genre, $1.genre, descending: descending) }
     case .favorite:
-        return source.sorted { compareFavorite($0, $1, descending: descending) }
+        return source.sorted { compareFavorite($0, $1, descending: descending, starredIDs: starredIDs) }
     case .id:
         return source.sorted { descending ? $0.id > $1.id : $0.id < $1.id }
     }
@@ -68,9 +73,14 @@ private func compareRelease(_ lhs: SubsonicAlbum, _ rhs: SubsonicAlbum, descendi
     }
 }
 
-private func compareFavorite(_ lhs: SubsonicAlbum, _ rhs: SubsonicAlbum, descending: Bool) -> Bool {
-    let lhsStarred = lhs.starred != nil
-    let rhsStarred = rhs.starred != nil
+private func compareFavorite(
+    _ lhs: SubsonicAlbum,
+    _ rhs: SubsonicAlbum,
+    descending: Bool,
+    starredIDs: Set<String>?
+) -> Bool {
+    let lhsStarred = starredIDs.map { $0.contains(lhs.id) } ?? (lhs.starred != nil)
+    let rhsStarred = starredIDs.map { $0.contains(rhs.id) } ?? (rhs.starred != nil)
     if lhsStarred != rhsStarred { return descending ? lhsStarred : rhsStarred }
     return nameAscending(lhs, rhs)
 }

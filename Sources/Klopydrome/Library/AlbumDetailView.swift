@@ -16,24 +16,25 @@ struct AlbumDetailView: View {
     @State private var isNotesExpanded = false
     @State private var loading = true
     @State private var isSyncing = false
-    @State private var artistHovered = false
     @State private var selection = SongRowSelection()
+    @State private var cachedGroups: [(disc: Int, songs: [SubsonicSong])] = []
+    @State private var cachedOrderedSongs: [SubsonicSong] = []
+    @State private var cachedIndexByID: [String: Int] = [:]
+    @State private var cachedIsCompilation = false
+    @State private var cachedTotalDuration = 0
+    @State private var cachedIsLossless = false
+    @State private var listVersion = 0
 
     private var songs: [SubsonicSong] { detail?.song ?? [] }
-
-    private var isLossless: Bool {
-        songs.contains { PlaybackFormat.isLossless($0.suffix) }
-    }
 
     @State private var loadError: String?
     @State private var showInfoSheet = false
 
     var body: some View {
         let currentDetail = displayedDetail
-        let ordered = orderedSongs
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) {
-                header(currentDetail, orderedSongs: ordered)
+                header(currentDetail, orderedSongs: cachedOrderedSongs)
                 if songs.isEmpty && loading {
                     skeletonRows
                         .padding(.leading, -22)
@@ -47,10 +48,15 @@ struct AlbumDetailView: View {
                     AlbumTrackListSection(
                         album: album,
                         detail: currentDetail,
-                        songs: songs,
+                        groups: cachedGroups,
+                        orderedSongs: cachedOrderedSongs,
+                        indexByID: cachedIndexByID,
+                        isCompilation: cachedIsCompilation,
+                        totalDuration: cachedTotalDuration,
                         app: app,
                         selection: $selection,
-                        createdDate: createdDate
+                        createdDate: createdDate,
+                        listVersion: listVersion
                     )
                 }
                 if let notes = cachedNotesText, !notes.isEmpty {
@@ -62,8 +68,9 @@ struct AlbumDetailView: View {
                         .padding(.top, 8)
                 }
             }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
+            .padding(.horizontal, 36)
+            .padding(.top, 36)
+            .padding(.bottom, 24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .refreshable {
@@ -76,11 +83,34 @@ struct AlbumDetailView: View {
             AlbumInfoSheet(
                 album: album,
                 detail: currentDetail,
-                songs: ordered
+                songs: cachedOrderedSongs
             ) {
                 showInfoSheet = false
             }
         }
+    }
+
+    private func setDetail(_ next: AlbumDetail?) {
+        detail = next
+        rebuildTrackCache(next?.song ?? [])
+    }
+
+    private func rebuildTrackCache(_ list: [SubsonicSong]) {
+        let grouped = Dictionary(grouping: list, by: { $0.discNumber ?? 1 })
+        let groups = grouped.keys.sorted().map { disc in
+            (disc: disc, songs: grouped[disc]!.sorted { ($0.track ?? 0) < ($1.track ?? 0) })
+        }
+        let ordered = groups.flatMap(\.songs)
+        cachedGroups = groups
+        cachedOrderedSongs = ordered
+        cachedIndexByID = Dictionary(
+            ordered.enumerated().map { ($0.element.id, $0.offset) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        cachedIsCompilation = Set(list.compactMap(\.artist)).count > 1
+        cachedTotalDuration = list.reduce(0) { $0 + ($1.duration ?? 0) }
+        cachedIsLossless = list.contains { PlaybackFormat.isLossless($0.suffix) }
+        listVersion &+= 1
     }
 
     private var displayedDetail: AlbumDetail {
@@ -134,16 +164,7 @@ struct AlbumDetailView: View {
         let artist = detail.artist ?? album.artist ?? ""
         let artistId = detail.artistId ?? album.artistId ?? ""
         if !artistId.isEmpty {
-            SelectableHeaderText(
-                text: artist,
-                font: SelectableHeaderText.font(for: .title2),
-                color: .controlAccentColor,
-                onClick: {
-                    app.openArtistInLibrary(Artist(id: artistId, name: artist))
-                }
-            )
-            .brightness(artistHovered ? 0.15 : 0)
-            .onHover { artistHovered = $0 }
+            AlbumArtistLink(artist: artist, artistId: artistId)
         } else if !artist.isEmpty {
             SelectableHeaderText(
                 text: artist,
@@ -161,13 +182,12 @@ struct AlbumDetailView: View {
         }
         if let genre = detail.genre, !genre.isEmpty { parts.append(genre) }
         if let year = detail.year { parts.append(String(year)) }
-        let total = songs.reduce(0) { $0 + ($1.duration ?? 0) }
         if !songs.isEmpty {
-            parts.append("\(songs.count) \(Pluralized.song(songs.count)) · \(Player.format(seconds: Double(total)))")
+            parts.append("\(songs.count) \(Pluralized.song(songs.count)) · \(Player.format(seconds: Double(cachedTotalDuration)))")
         } else if let count = detail.songCount {
             parts.append("\(count) \(Pluralized.song(count))")
         }
-        if isLossless {
+        if cachedIsLossless {
             parts.append("Lossless")
         }
         return SelectableHeaderText(
@@ -177,15 +197,8 @@ struct AlbumDetailView: View {
         )
     }
 
-    private var orderedSongs: [SubsonicSong] {
-        let grouped = Dictionary(grouping: songs, by: { $0.discNumber ?? 1 })
-        return grouped.keys.sorted().flatMap { disc in
-            grouped[disc]!.sorted { ($0.track ?? 0) < ($1.track ?? 0) }
-        }
-    }
-
     private func actionRow(orderedSongs: [SubsonicSong]) -> some View {
-        let hasPlayable = !app.playableSongs(orderedSongs).isEmpty
+        let hasPlayable = orderedSongs.contains { app.isPlayable($0) }
         return HStack(spacing: 10) {
             ActionPill(title: "Play".localized, systemImage: "play.fill", filled: true) {
                 app.play(orderedSongs, at: 0, context: .album(album))
@@ -219,38 +232,45 @@ struct AlbumDetailView: View {
 
 // MARK: - Album Track List Section
 
+private struct AlbumArtistLink: View {
+    let artist: String
+    let artistId: String
+    @Environment(AppState.self) private var app
+    @State private var hovered = false
+
+    var body: some View {
+        SelectableHeaderText(
+            text: artist,
+            font: SelectableHeaderText.font(for: .title2),
+            color: .controlAccentColor,
+            onClick: {
+                app.openArtistInLibrary(Artist(id: artistId, name: artist))
+            }
+        )
+        .brightness(hovered ? 0.15 : 0)
+        .onHover { hovered = $0 }
+    }
+}
+
 private struct AlbumTrackListSection: View {
     let album: SubsonicAlbum
     let detail: AlbumDetail
-    let songs: [SubsonicSong]
+    let groups: [(disc: Int, songs: [SubsonicSong])]
+    let orderedSongs: [SubsonicSong]
+    let indexByID: [String: Int]
+    let isCompilation: Bool
+    let totalDuration: Int
     let app: AppState
     @Binding var selection: SongRowSelection
     let createdDate: String?
+    let listVersion: Int
 
-    private var groupedSongs: [(disc: Int, songs: [SubsonicSong])] {
-        let grouped = Dictionary(grouping: songs, by: { $0.discNumber ?? 1 })
-        return grouped.keys.sorted().map { disc in
-            let list = grouped[disc]!.sorted { ($0.track ?? 0) < ($1.track ?? 0) }
-            return (disc, list)
-        }
-    }
-
-    private func isCompilationAlbum(_ detail: AlbumDetail) -> Bool {
-        Set(songs.compactMap(\.artist)).count > 1
-    }
-
-    private func playTrack(_ song: SubsonicSong, globalIndex: Int, ordered: [SubsonicSong]) {
-        app.play(ordered, at: globalIndex, context: .album(album))
+    private func playTrack(globalIndex: Int) {
+        app.play(orderedSongs, at: globalIndex, context: .album(album))
     }
 
     var body: some View {
         let currentID = app.player.currentSong?.id
-        let groups = groupedSongs
-        let ordered = groups.flatMap(\.songs)
-        let isCompilation = isCompilationAlbum(detail)
-        let indexByID: [String: Int] = Dictionary(
-            uniqueKeysWithValues: ordered.enumerated().map { ($0.element.id, $0.offset) }
-        )
         let showDiscHeaders = groups.count > 1
 
         VStack(alignment: .leading, spacing: 16) {
@@ -275,20 +295,23 @@ private struct AlbumTrackListSection: View {
                     }
                     ForEach(group.songs, id: \.id) { song in
                         let globalIndex = indexByID[song.id] ?? 0
-                        let displayIndex: Int = song.track.map { $0 - 1 } ?? globalIndex
+                        let displayIndex: Int = song.track.flatMap { $0 > 0 ? $0 - 1 : nil } ?? globalIndex
                         let isDifferent = song.artist != nil &&
                             song.artist?.localizedCaseInsensitiveCompare(detail.artist ?? "") != .orderedSame
                         let rowShowsArtist = isCompilation || isDifferent
+                        let rowSelected = selection.isSelected(song.id)
                         SongRow(
                             song: song,
                             index: displayIndex,
                             showAlbum: false,
                             showsArtist: rowShowsArtist,
                             isCurrentOverride: currentID == song.id,
-                            onPlay: { _ in playTrack(song, globalIndex: globalIndex, ordered: ordered) },
-                            isSelected: selection.isSelected(song.id),
-                            resolveSelection: { selection.selectedSongs(from: ordered) },
-                            onSelect: { selection.toggle(song.id, allSongs: ordered) }
+                            onPlay: { _ in playTrack(globalIndex: globalIndex) },
+                            isSelected: rowSelected,
+                            selectionVersion: rowSelected ? selection.version : 0,
+                            resolveSelection: { selection.selectedSongs(from: orderedSongs) },
+                            onSelect: { selection.toggle(song.id, allSongs: orderedSongs) },
+                            listVersion: listVersion
                         )
                         .equatable()
                     }
@@ -302,8 +325,7 @@ private struct AlbumTrackListSection: View {
             .padding(.trailing, 26)
 
             VStack(alignment: .leading, spacing: 2) {
-                let total = songs.reduce(0) { $0 + ($1.duration ?? 0) }
-                Text("\(songs.count) \(Pluralized.song(songs.count)) · \(Player.format(seconds: Double(total)))")
+                Text("\(orderedSongs.count) \(Pluralized.song(orderedSongs.count)) · \(Player.format(seconds: Double(totalDuration)))")
                 if let created = createdDate {
                     Text(created)
                 }
@@ -322,6 +344,9 @@ extension AlbumDetailView {
         DetailUnavailableView(message: error) {
             Task { await load() }
         }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 40)
+        .padding(.bottom, 60)
     }
 
     func inlineErrorNotice(_ error: String) -> some View {
@@ -357,14 +382,14 @@ extension AlbumDetailView {
         }
         let offline = await app.offlineAlbumDetail(for: albumID)
         if !Task.isCancelled {
-            detail = offline
+            setDetail(offline)
         }
     }
 
     private func applyCachedAlbumDetail(albumID: String) async -> Bool {
         guard let cached = await app.cachedAlbumDetail(for: albumID) else { return false }
         guard !Task.isCancelled else { return false }
-        detail = cached
+        setDetail(cached)
         loading = false
         return true
     }
@@ -391,7 +416,7 @@ extension AlbumDetailView {
             async let infoTask: AlbumInfoPayload? = try? await client.getAlbumInfo2(id: albumID)
             let (loadedDetail, loadedInfo) = await (try albumTask, infoTask)
             guard !Task.isCancelled else { return }
-            detail = loadedDetail
+            setDetail(loadedDetail)
             albumInfo = loadedInfo
             cachedNotesText = loadedInfo?.notes.flatMap { LastFMText.cleanOrNil($0, lastFmUrl: loadedInfo?.lastFmUrl) }
             await app.persistAlbumDetail(loadedDetail)
@@ -399,7 +424,7 @@ extension AlbumDetailView {
         } catch {
             guard !Task.isCancelled else { return }
             if detail == nil {
-                detail = await app.offlineAlbumDetail(for: albumID)
+                setDetail(await app.offlineAlbumDetail(for: albumID))
             }
             loadError = error.localizedDescription
         }

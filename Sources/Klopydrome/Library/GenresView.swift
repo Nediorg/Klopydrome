@@ -6,6 +6,8 @@ struct GenresView: View {
 
     @State private var loading = true
     @State private var loadError: String?
+    @State private var cachedIndexes: [GenreIndex] = []
+    @State private var hasBuiltIndexes = false
 
     struct GenreIndex: Identifiable {
         var id: String { name }
@@ -20,8 +22,8 @@ struct GenresView: View {
         return app.availableGenres
     }
 
-    private var indexes: [GenreIndex] {
-        let validGenres = genres.filter { !($0.value ?? "").isEmpty }
+    private func buildIndexes(from source: [Genre]) -> [GenreIndex] {
+        let validGenres = source.filter { !($0.value ?? "").isEmpty }
         let grouped = Dictionary(grouping: validGenres) { genre -> String in
             guard let first = (genre.value ?? "").first else { return "#" }
             let letter = String(first).uppercased()
@@ -42,20 +44,25 @@ struct GenresView: View {
         }
     }
 
+    private func rebuildIndexes() {
+        cachedIndexes = buildIndexes(from: genres)
+        hasBuiltIndexes = true
+    }
+
     var body: some View {
-        let currentIndexes = indexes
+        let currentIndexes = hasBuiltIndexes ? cachedIndexes : buildIndexes(from: genres)
         Group {
             if let loadError {
-                LibraryUnavailableView(
+                DetailUnavailableView(
                     title: "Failed to load".localized,
                     systemImage: "wifi.exclamationmark",
                     message: loadError,
-                    retry: { Task { await load() } }
+                    onRetry: { Task { await load() } }
                 )
             } else if loading && currentIndexes.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if currentIndexes.isEmpty {
-                LibraryUnavailableView(
+                DetailUnavailableView(
                     title: "No Genres".localized,
                     systemImage: "guitars",
                     message: "There are no tagged genres in your library yet.".localized
@@ -97,8 +104,14 @@ struct GenresView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: "\(app.isConnected)|\(app.isOfflineSession)|\(app.nav.navVersion)") {
+            rebuildIndexes()
             await loadIfNeeded()
         }
+        .onChange(of: app.availableGenres) { rebuildIndexes() }
+        .onChange(of: app.downloadedSongs) {
+            if app.isOfflineSession { rebuildIndexes() }
+        }
+        .onChange(of: app.isOfflineSession) { rebuildIndexes() }
         .refreshable {
             if app.isOfflineSession {
                 _ = await app.reconnect()
@@ -115,6 +128,7 @@ struct GenresView: View {
 
     private func loadIfNeeded() async {
         if app.isOfflineSession {
+            loadError = nil
             loading = false
             return
         }
@@ -128,6 +142,7 @@ struct GenresView: View {
 
     private func load() async {
         if app.isOfflineSession {
+            loadError = nil
             loading = false
             return
         }
@@ -135,14 +150,17 @@ struct GenresView: View {
             loading = false
             return
         }
+        let epoch = app.activeSessionEpoch
         if app.availableGenres.isEmpty { loading = true }
         defer { loading = false }
         do {
             let genres = try await client.getGenres()
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
             app.availableGenres = genres
             loadError = nil
             await app.persistGenresToDisk()
         } catch {
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
             if app.availableGenres.isEmpty {
                 loadError = error.localizedDescription
             }
@@ -150,7 +168,7 @@ struct GenresView: View {
     }
 }
 
-struct CircularGenreArt: View {
+private struct CircularGenreArt: View {
     let name: String
     var size: CGFloat = 40
 

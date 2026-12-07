@@ -5,7 +5,7 @@ struct FavoritesView: View {
     @Environment(AppState.self) private var app
 
     private var artists: [Artist] { app.library.favoritesArtists }
-    private var albums: [SubsonicAlbum] { app.library.favoritesAlbums }
+    private var albums: [SubsonicAlbum] { app.playableAlbums(app.library.favoritesAlbums) }
     private var songs: [SubsonicSong] { app.library.favoritesSongs }
     private var followedPlaylists: [PlaylistSummary] {
         app.library.playlists.filter { app.isFollowed($0) }
@@ -22,18 +22,22 @@ struct FavoritesView: View {
             AMColor.background.ignoresSafeArea()
 
             if let loadError {
-                LibraryUnavailableView(title: "Failed to load".localized,
-                                       systemImage: "wifi.exclamationmark",
-                                       message: loadError,
-                                       retry: { Task { await load() } })
-                    .emptyStatePinnedToTop()
+                DetailUnavailableView(
+                    title: "Failed to load".localized,
+                    systemImage: "wifi.exclamationmark",
+                    message: loadError,
+                    onRetry: { Task { await load() } }
+                )
+                .emptyStatePinnedToTop()
             } else if loading && isAllEmpty {
                 favoritesSkeletonView
             } else if isAllEmpty {
-                LibraryUnavailableView(title: "No Favorites".localized,
-                                       systemImage: "star",
-                                       message: "Star songs, albums and artists to see them here.".localized)
-                    .emptyStatePinnedToTop()
+                DetailUnavailableView(
+                    title: "No Favorites".localized,
+                    systemImage: "star",
+                    message: "Star songs, albums and artists to see them here.".localized
+                )
+                .emptyStatePinnedToTop()
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 28) {
@@ -62,7 +66,7 @@ struct FavoritesView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: app.sessionGeneration) { await loadIfNeeded() }
+        .task(id: "\(app.sessionGeneration)|\(app.isOfflineSession)") { await loadIfNeeded() }
         .refreshable { await load() }
         .onReceive(NotificationCenter.default.publisher(for: .foregroundRefreshRequested)) { _ in
             if loadError != nil {
@@ -72,7 +76,10 @@ struct FavoritesView: View {
     }
 
     private func loadIfNeeded() async {
-        guard !app.library.favoritesLoaded else { return }
+        guard !app.library.favoritesLoaded else {
+            loading = false
+            return
+        }
         await load()
     }
 
@@ -85,45 +92,33 @@ struct FavoritesView: View {
     private var artistSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("Artists".localized)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 16) {
-                    ForEach(artists) { artist in
-                        ArtistTile(artist: artist)
-                    }
+            HorizontalShelf {
+                ForEach(artists) { artist in
+                    ArtistTile(artist: artist)
                 }
-                .padding(.vertical, 4)
             }
-            .scrollClipDisabled()
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 4)
         }
     }
 
     private var albumSection: some View {
-        ExpandableAlbumShelf(
-            albums: albums,
-            titleFont: .title3.bold(),
-            sectionSpacing: 10
-        )
+        ExpandableAlbumShelf(albums: albums, titleFont: .title3.bold())
     }
 
     private var playlistSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("Playlists".localized)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 16) {
-                    ForEach(followedPlaylists) { playlist in
-                        Button {
-                            app.openPlaylist(playlist)
-                        } label: {
-                            PlaylistTile(playlist: playlist, width: 165)
-                        }
-                        .buttonStyle(.plain)
+            HorizontalShelf {
+                ForEach(followedPlaylists) { playlist in
+                    Button {
+                        app.openPlaylist(playlist)
+                    } label: {
+                        PlaylistTile(playlist: playlist, width: 165)
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(.vertical, 4)
             }
-            .scrollClipDisabled()
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 4)
         }
     }
 
@@ -152,11 +147,17 @@ struct FavoritesView: View {
     }
 
     private func load() async {
-        guard let client = app.client else { return }
+        guard let client = app.client, !app.isOfflineSession else {
+            loadError = nil
+            loading = false
+            return
+        }
+        let epoch = app.activeSessionEpoch
         if isAllEmpty { loading = true }
         defer { loading = false }
         do {
             let result = try await client.getStarred2()
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
             loadError = nil
             withAnimation(.snappy(duration: 0.25)) {
                 app.library.favoritesArtists = result.artists
@@ -166,8 +167,10 @@ struct FavoritesView: View {
             }
             await app.persistFavoritesToDisk()
         } catch {
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
             if isAllEmpty { loadError = error.localizedDescription }
         }
+        guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
         await app.refreshPlaylists()
     }
 }

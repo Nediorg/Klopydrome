@@ -39,6 +39,7 @@ struct SongDetailView: View {
                         Label("Play".localized, systemImage: "play.fill")
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(!app.isPlayable(song))
                     if isDownloading {
                         Button {
                             app.cancelSongDownload(song)
@@ -61,6 +62,7 @@ struct SongDetailView: View {
                             )
                         }
                         .buttonStyle(.bordered)
+                        .disabled(app.isOfflineSession && !app.isCached(song))
                     }
                 }
 
@@ -77,7 +79,7 @@ struct SongDetailView: View {
     }
 }
 
-struct SongMetadataGrid: View {
+private struct SongMetadataGrid: View {
     let song: SubsonicSong
 
     private var rows: [(label: String, value: String?)] {

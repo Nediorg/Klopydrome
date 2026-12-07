@@ -18,16 +18,20 @@ struct ArtistsView: View {
         let currentIndexes = indexes
         Group {
             if let loadError {
-                LibraryUnavailableView(title: "Failed to load".localized,
-                                       systemImage: "wifi.exclamationmark",
-                                       message: loadError,
-                                       retry: { Task { await load() } })
+                DetailUnavailableView(
+                    title: "Failed to load".localized,
+                    systemImage: "wifi.exclamationmark",
+                    message: loadError,
+                    onRetry: { Task { await load() } }
+                )
             } else if loading && currentIndexes.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if currentIndexes.isEmpty {
-                LibraryUnavailableView(title: "No Artists".localized,
-                                       systemImage: "music.mic",
-                                       message: "There are no artists in your library yet.".localized)
+                DetailUnavailableView(
+                    title: "No Artists".localized,
+                    systemImage: "music.mic",
+                    message: "There are no artists in your library yet.".localized
+                )
             } else {
                 let coverLookup = app.artistCoverArtLookup()
                 List {
@@ -89,6 +93,7 @@ struct ArtistsView: View {
 
     private func loadIfNeeded() async {
         if app.isOfflineSession {
+            loadError = nil
             loading = false
             return
         }
@@ -102,21 +107,25 @@ struct ArtistsView: View {
 
     private func load() async {
         if app.isOfflineSession {
+            loadError = nil
             loading = false
             return
         }
         guard let client = app.client else {
             return
         }
+        let epoch = app.activeSessionEpoch
         if app.library.artistIndexes.isEmpty { loading = true }
         defer { loading = false }
         do {
             let fresh = try await client.getArtists()
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
             loadError = nil
             app.library.artistIndexes = fresh
             app.library.artistIndexesLoaded = true
             await app.persistArtistsToDisk()
         } catch {
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
             if app.library.artistIndexes.isEmpty {
                 loadError = error.localizedDescription
             }
@@ -146,9 +155,10 @@ struct CircularArtistArt: View {
 
     var body: some View {
         let initial = name.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "?"
+        let currentImage = displayImage
         ZStack {
             Circle().fill(Color.primary.opacity(0.1))
-            if let img = displayImage {
+            if let img = currentImage {
                 Image(nsImage: img)
                     .resizable()
                     .scaledToFill()
@@ -164,18 +174,31 @@ struct CircularArtistArt: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .onReceive(NotificationCenter.default.publisher(for: .foregroundRefreshRequested)) { _ in
-            guard displayImage == nil else { return }
-            retryNonce += 1
+        .background {
+            if currentImage == nil && imageURL?.isEmpty == false {
+                CoverRefreshObserver {
+                    retryNonce &+= 1
+                }
+            }
         }
         .task(id: CoverArtRequest(art: imageURL, nonce: retryNonce)) {
-            if displayImage != nil { return }
-            let loaded = await CoverArtStore.shared.image(artistURL: imageURL, size: Int(size * 2))
-            guard !Task.isCancelled else { return }
-            if let image = loaded.image {
+            let requestedURL = imageURL
+            if let cached = CoverArtStore.shared.cachedArtistImage(artistURL: requestedURL, size: Int(size * 2)) {
+                if image !== cached {
+                    image = cached
+                }
+                return
+            }
+            if image != nil {
+                image = nil
+            }
+            let loaded = await CoverArtStore.shared.image(artistURL: requestedURL, size: Int(size * 2))
+            guard !Task.isCancelled, imageURL == requestedURL else { return }
+            if let loadedImage = loaded.image {
                 await MainActor.run {
+                    guard !Task.isCancelled, imageURL == requestedURL else { return }
                     withAnimation(.easeInOut(duration: 0.25)) {
-                        self.image = image
+                        self.image = loadedImage
                     }
                 }
             }

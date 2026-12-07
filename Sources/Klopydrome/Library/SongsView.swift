@@ -28,6 +28,7 @@ struct SongsView: View {
     @State private var listVersion = 0
     @State private var searchTask: Task<Void, Never>?
     @State private var reprocessTask: Task<Void, Never>?
+    @State private var loadTask: Task<Void, Never>?
     @State private var reprocessGeneration = 0
     @State private var reprocessDirty = false
     @State private var reprocessing = false
@@ -51,16 +52,18 @@ struct SongsView: View {
 
             Group {
                 if let loadError, songs.isEmpty {
-                    LibraryUnavailableView(title: "Failed to load".localized,
-                                           systemImage: "wifi.exclamationmark",
-                                           message: loadError,
-                                           retry: { Task { await load() } })
-                        .emptyStatePinnedToTop()
+                    DetailUnavailableView(
+                        title: "Failed to load".localized,
+                        systemImage: "wifi.exclamationmark",
+                        message: loadError,
+                        onRetry: { triggerReloadIfEvicted() }
+                    )
+                    .emptyStatePinnedToTop()
                 } else if songs.isEmpty {
                     if loading {
                         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        LibraryUnavailableView(
+                        DetailUnavailableView(
                             title: "No Songs".localized,
                             systemImage: "music.note",
                             message: "Songs will appear here when they're in your library.".localized
@@ -96,22 +99,28 @@ struct SongsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: app.sessionGeneration) {
-            if !app.library.songsLoaded {
-                await app.restoreCachedSongsIfNeeded()
-            }
-            reprocess()
-            if !app.library.songsLoaded {
-                await load()
-            } else {
-                loading = false
+        .task(id: "\(app.sessionGeneration)|\(app.isOfflineSession)") {
+            await handleInitialOrSessionLoad()
+        }
+        .refreshable { await runLoad(isRefresh: true) }
+        .onChange(of: app.library.songsLoaded) { _, loaded in
+            guard !loaded, !isLoadingMore else { return }
+            triggerReloadIfEvicted()
+        }
+        .onChange(of: app.library.songs) { _, _ in
+            if app.library.songsLoaded && !isLoadingMore {
+                reprocess()
             }
         }
-        .refreshable { await load(isRefresh: true) }
         .onReceive(NotificationCenter.default.publisher(for: .foregroundRefreshRequested)) { _ in
-            if loadError != nil {
-                Task { await load() }
+            if loadError != nil || !app.library.songsLoaded {
+                triggerReloadIfEvicted()
             }
+        }
+        .onDisappear {
+            loadTask?.cancel()
+            searchTask?.cancel()
+            reprocessTask?.cancel()
         }
         .onChange(of: searchText) { scheduleReprocess() }
         .onChange(of: favoritesOnly) { reprocess() }
@@ -210,40 +219,93 @@ struct SongsView: View {
         }
     }
 
+    private func triggerReloadIfEvicted() {
+        loadTask?.cancel()
+        loadTask = Task { await handleInitialOrSessionLoad() }
+    }
+}
+
+private extension SongsView {
+    func handleInitialOrSessionLoad() async {
+        let epoch = app.activeSessionEpoch
+        if !app.library.songsLoaded && !app.isManualOffline {
+            await app.restoreCachedSongsIfNeeded()
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
+        }
+        if !app.library.songsLoaded || app.isOfflineSession {
+            await runLoad(isRefresh: false)
+        } else {
+            reprocess()
+            loading = false
+        }
+    }
+
+    func runLoad(isRefresh: Bool) async {
+        loadTask?.cancel()
+        let task = Task { await load(isRefresh: isRefresh) }
+        loadTask = task
+        await task.value
+    }
+
+    private func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+    }
+
     private func load(isRefresh: Bool = false) async {
-        guard let client = app.client else { return }
+        if app.isOfflineSession || app.client == nil {
+            if app.isManualOffline || app.library.songs.isEmpty {
+                app.library.songs = app.downloadedSongs
+            }
+            app.library.songsLoaded = true
+            loadError = nil
+            loading = false
+            isLoadingMore = false
+            reprocess()
+            return
+        }
+        guard let client = app.client else {
+            loading = false
+            return
+        }
+        let epoch = app.activeSessionEpoch
         loadError = nil
         let refreshInPlace = isRefresh && !songs.isEmpty
+        loading = songs.isEmpty
+        isLoadingMore = true
         if isRefresh && !refreshInPlace {
             app.library.songs = []
             app.library.songsLoaded = false
         }
-        loading = songs.isEmpty
-        isLoadingMore = true
         defer {
-            loading = false
-            isLoadingMore = false
+            if app.activeSessionEpoch == epoch {
+                loading = false
+                isLoadingMore = false
+            }
         }
         if refreshInPlace {
-            await loadRefreshInPlace(client: client)
+            await loadRefreshInPlace(client: client, epoch: epoch)
         } else {
-            await loadIncremental(client: client)
+            await loadIncremental(client: client, epoch: epoch)
         }
     }
 
-    private func loadRefreshInPlace(client: SubsonicClient) async {
+    private func loadRefreshInPlace(client: SubsonicClient, epoch: UUID) async {
         var seen = Set<String>()
         var collected: [SubsonicSong] = []
         collected.reserveCapacity(songs.count)
         var offset = 0
-        while !Task.isCancelled {
+        while !Task.isCancelled && app.activeSessionEpoch == epoch {
             let batch: [SubsonicSong]
             do {
                 batch = try await client.search3(query: "", songCount: chunkSize, songOffset: offset).songs
             } catch {
+                guard !Task.isCancelled, !isCancellationError(error), app.activeSessionEpoch == epoch else { break }
                 loadError = error.localizedDescription
                 break
             }
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { break }
             for song in batch where seen.insert(song.id).inserted {
                 collected.append(song)
             }
@@ -259,21 +321,23 @@ struct SongsView: View {
         }
     }
 
-    private func loadIncremental(client: SubsonicClient) async {
+    private func loadIncremental(client: SubsonicClient, epoch: UUID) async {
         var seen = Set(songs.map(\.id))
         var offset = songs.count
         var pendingBuffer: [SubsonicSong] = []
         var lastFlushTime = Date.distantPast
         var lastReprocessTime = Date.distantPast
-        while !Task.isCancelled {
+        while !Task.isCancelled && app.activeSessionEpoch == epoch {
             let batch: [SubsonicSong]
             do {
                 batch = try await client.search3(query: "", songCount: chunkSize, songOffset: offset).songs
             } catch {
+                guard !Task.isCancelled, !isCancellationError(error), app.activeSessionEpoch == epoch else { break }
                 flushPendingSongs(&pendingBuffer)
                 loadError = error.localizedDescription
                 break
             }
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { break }
             for song in batch where seen.insert(song.id).inserted {
                 pendingBuffer.append(song)
             }

@@ -8,6 +8,8 @@ struct GenreDetailView: View {
 
     @State private var loading = true
     @State private var songs: [SubsonicSong] = []
+    @State private var sortedSongs: [SubsonicSong] = []
+    @State private var totalDuration = 0
     @State private var loadError: String?
 
     @State private var sortOrder: [KeyPathComparator<SubsonicSong>] = [
@@ -15,16 +17,10 @@ struct GenreDetailView: View {
     ]
     @State private var columnCustomization = SongColumn.defaultCustomization()
 
-    private var sortedSongs: [SubsonicSong] {
-        songs.sorted(using: sortOrder)
-    }
-
-    private var playableSongs: [SubsonicSong] {
-        app.playableSongs(sortedSongs)
-    }
-
-    private var totalDuration: Int {
-        songs.reduce(0) { $0 + ($1.duration ?? 0) }
+    private func setSongs(_ next: [SubsonicSong]) {
+        songs = next
+        sortedSongs = next.sorted(using: sortOrder)
+        totalDuration = next.reduce(0) { $0 + ($1.duration ?? 0) }
     }
 
     var body: some View {
@@ -44,7 +40,7 @@ struct GenreDetailView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = loadError, songs.isEmpty {
-                DetailUnavailableView(message: error, padded: false) {
+                DetailUnavailableView(message: error) {
                     Task { await loadGenreSongs() }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -65,9 +61,10 @@ struct GenreDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: genreName) {
+        .task(id: "\(genreName)|\(app.isOfflineSession)|\(app.sessionGeneration)") {
             await loadGenreSongs()
         }
+        .onChange(of: sortOrder) { sortedSongs = songs.sorted(using: sortOrder) }
     }
 
     private var heroHeader: some View {
@@ -76,7 +73,7 @@ struct GenreDetailView: View {
                 .fill(Color.primary.opacity(0.08))
                 .frame(width: 140, height: 140)
                 .overlay(
-                    Image(systemName: "microphone.dynamic.on.stand")
+                    Image(systemName: "guitars")
                         .font(.system(size: 54))
                         .foregroundStyle(.secondary)
                 )
@@ -137,57 +134,54 @@ struct GenreDetailView: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: 10) {
-            ActionPill(
-                title: "Play".localized,
-                systemImage: "play.fill",
-                filled: true
-            ) {
+        let hasPlayable = songs.contains { app.isPlayable($0) }
+        return HStack(spacing: 10) {
+            ActionPill(title: "Play".localized, systemImage: "play.fill", filled: true) {
                 app.play(sortedSongs, at: 0)
             }
-            .disabled(playableSongs.isEmpty)
+            .disabled(!hasPlayable)
 
-            ActionPill(
-                title: "Shuffle".localized,
-                systemImage: "shuffle",
-                filled: true
-            ) {
+            ActionPill(title: "Shuffle".localized, systemImage: "shuffle", filled: true) {
                 app.playShuffled(sortedSongs)
             }
-            .disabled(playableSongs.isEmpty)
+            .disabled(!hasPlayable)
 
             Spacer()
 
             RoundEllipsisMenu {
                 GenreContextMenuItems(genreName: genreName, songs: sortedSongs)
             }
-            .disabled(playableSongs.isEmpty)
+            .disabled(!hasPlayable)
             .help("Genre Actions".localized)
         }
     }
 
     private func loadGenreSongs() async {
         if app.isOfflineSession || app.client == nil {
-            songs = app.downloadedSongs.filter {
+            loadError = nil
+            setSongs(app.downloadedSongs.filter {
                 $0.genre?.localizedCaseInsensitiveCompare(genreName) == .orderedSame
-            }
+            })
             loading = false
             return
         }
         guard let client = app.client else { return }
+        let epoch = app.activeSessionEpoch
         loading = true
         loadError = nil
         do {
             let fetched = try await client.getSongsByGenre(genre: genreName, count: 500)
-            songs = fetched
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
+            setSongs(fetched)
         } catch {
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
             loadError = error.localizedDescription
         }
         loading = false
     }
 }
 
-struct GenreContextMenuItems: View {
+private struct GenreContextMenuItems: View {
     @Environment(AppState.self) private var app
     let genreName: String
     let songs: [SubsonicSong]

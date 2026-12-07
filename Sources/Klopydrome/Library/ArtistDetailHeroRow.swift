@@ -69,7 +69,6 @@ struct ArtistHeroRow: View {
     var isLoadingTop: Bool = false
 
     @Environment(AppState.self) private var app
-    @State private var scrollX: CGFloat = 0
     @State private var latestWidth: CGFloat = 314
     @State private var releaseHovered = false
 
@@ -77,16 +76,6 @@ struct ArtistHeroRow: View {
 
     private var hasLatest: Bool { latest != nil }
     private var hasTop: Bool { top != nil && top?.isEmpty == false }
-
-    private var dockOffset: CGFloat {
-        guard hasLatest else { return max(0, scrollX) }
-        let startX = latestWidth + interSectionSpacing
-        let rawOffset = max(0, scrollX - startX)
-        let columnsCount = CompactSongItem.columns(from: top ?? []).count
-        let totalWidth = CGFloat(max(1, columnsCount)) * (280 + 16)
-        let maxOffset = max(0, totalWidth - 160)
-        return min(rawOffset, maxOffset)
-    }
 
     var body: some View {
         if hasLatest || hasTop || isLoadingTop {
@@ -103,7 +92,6 @@ struct ArtistHeroRow: View {
                 }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 4)
-                .background(HorizontalScrollObserver(scrollX: $scrollX))
             }
             .scrollClipDisabled()
             .fixedSize(horizontal: false, vertical: true)
@@ -164,14 +152,12 @@ struct ArtistHeroRow: View {
         let columns = CompactSongItem.columns(from: top)
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                Text("Top Songs".localized)
-                    .font(.title2.bold())
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .offset(x: dockOffset)
+            TopSongsStickyHeader(
+                hasLatest: hasLatest,
+                latestWidth: latestWidth,
+                interSectionSpacing: interSectionSpacing,
+                columnsCount: columns.count
+            )
             .zIndex(1)
 
             HStack(alignment: .top, spacing: 16) {
@@ -193,16 +179,52 @@ struct ArtistHeroRow: View {
 
     private func topSongsLoadingView() -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                Text("Top Songs".localized)
-                    .font(.title2.bold())
-                ProgressView()
-                    .controlSize(.small)
-            }
-            .offset(x: dockOffset)
+            TopSongsStickyHeader(
+                hasLatest: hasLatest,
+                latestWidth: latestWidth,
+                interSectionSpacing: interSectionSpacing,
+                columnsCount: 1,
+                showsSpinner: true
+            )
             .zIndex(1)
 
             SkeletonCompactSongColumn(count: 3, width: 280)
         }
+    }
+}
+
+private struct TopSongsStickyHeader: View {
+    let hasLatest: Bool
+    let latestWidth: CGFloat
+    let interSectionSpacing: CGFloat
+    let columnsCount: Int
+    var showsSpinner: Bool = false
+
+    @State private var scrollX: CGFloat = 0
+
+    private var dockOffset: CGFloat {
+        guard hasLatest else { return max(0, scrollX) }
+        let startX = latestWidth + interSectionSpacing
+        let rawOffset = max(0, scrollX - startX)
+        let totalWidth = CGFloat(max(1, columnsCount)) * (280 + 16)
+        let maxOffset = max(0, totalWidth - 160)
+        return min(rawOffset, maxOffset)
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Top Songs".localized)
+                .font(.title2.bold())
+            if showsSpinner {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .offset(x: dockOffset)
+        .background(HorizontalScrollObserver(scrollX: $scrollX))
     }
 }

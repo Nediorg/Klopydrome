@@ -2,35 +2,6 @@ import AppKit
 import NavidromeClient
 import SwiftUI
 
-struct RoundInfoButton: View {
-    var title: String = "Artist Information".localized
-    var size: CGFloat = 32
-    let action: () -> Void
-
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                Circle()
-                    .fill(hovering ? AMColor.surfaceTertiaryHover : AMColor.surfaceLight)
-                    .frame(width: size, height: size)
-
-                Image(systemName: "info")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(hovering ? Color.primary : Color.secondary)
-            }
-            .frame(width: size, height: size)
-            .contentShape(Circle())
-            .onHover { hovering = $0 }
-        }
-        .buttonStyle(.plain)
-        .frame(width: size, height: size)
-        .help(title)
-        .accessibilityLabel(title)
-    }
-}
-
 struct ArtistHeroBanner: View {
     let artist: Artist
     let detail: ArtistDetail
@@ -160,6 +131,10 @@ struct ArtistHeroBanner: View {
         .padding(.bottom, 16)
     }
 
+    private var isPlayDisabled: Bool {
+        gatheringSongs || (app.isOfflineSession && !allSongs.contains { app.isPlayable($0) })
+    }
+
     private var playButton: some View {
         Button(action: onPlay) {
             ZStack {
@@ -167,7 +142,7 @@ struct ArtistHeroBanner: View {
                     .fill(AMColor.accent)
                     .frame(width: 44, height: 44)
                     .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
-                    .brightness(playHovered ? 0.08 : 0)
+                    .brightness(playHovered && !isPlayDisabled ? 0.08 : 0)
 
                 if gatheringSongs {
                     ProgressView()
@@ -182,6 +157,8 @@ struct ArtistHeroBanner: View {
             }
         }
         .buttonStyle(.plain)
+        .disabled(isPlayDisabled)
+        .opacity(isPlayDisabled ? 0.45 : 1)
         .onHover { playHovered = $0 }
         .help("Play Artist".localized)
         .accessibilityLabel("Play Artist".localized)

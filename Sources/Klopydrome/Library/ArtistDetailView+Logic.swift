@@ -48,7 +48,7 @@ extension ArtistDetailView {
     func userAffinityScore(for song: SubsonicSong) -> Double {
         let plays = Double(song.playCount ?? 0)
         let rating = app.effectiveRating(for: song)
-        let isStarred = song.starred != nil || app.isStarred(song)
+        let isStarred = app.isStarred(song)
 
         let ratingPoints: Double
         switch rating {
@@ -76,8 +76,8 @@ extension ArtistDetailView {
             let rating2 = app.effectiveRating(for: secondSong)
             if rating1 != rating2 { return rating1 > rating2 }
 
-            let star1 = (firstSong.starred != nil || app.isStarred(firstSong)) ? 1 : 0
-            let star2 = (secondSong.starred != nil || app.isStarred(secondSong)) ? 1 : 0
+            let star1 = app.isStarred(firstSong) ? 1 : 0
+            let star2 = app.isStarred(secondSong) ? 1 : 0
             if star1 != star2 { return star1 > star2 }
 
             let plays1 = firstSong.playCount ?? 0
@@ -110,7 +110,8 @@ extension ArtistDetailView {
             (song.albumArtist?.localizedCaseInsensitiveCompare(artistName) == .orderedSame)
         }
 
-        let matchingAlbums = app.library.albums.filter { album in
+        let playableAlbums = app.playableAlbums(app.library.albums)
+        let matchingAlbums = playableAlbums.filter { album in
             album.artistId == artistID ||
             (album.artist?.localizedCaseInsensitiveCompare(artistName) == .orderedSame)
         }
@@ -124,7 +125,7 @@ extension ArtistDetailView {
             }
             return nil
         })
-        let guestAlbums = app.library.albums.filter { album in
+        let guestAlbums = playableAlbums.filter { album in
             guestAlbumIDs.contains(album.id) && !matchingAlbums.contains(where: { $0.id == album.id })
         }
 
@@ -142,6 +143,7 @@ extension ArtistDetailView {
             artistImageUrl: artist.artistImageUrl,
             album: matchingAlbums
         )
+        updateCachedAlbums()
     }
 
     func allAlbumSongs() async -> [SubsonicSong] {

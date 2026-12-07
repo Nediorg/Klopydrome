@@ -80,7 +80,7 @@ struct SearchResultsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: "\(app.nav.navVersion)|\(query)") { await load() }
+        .task(id: "\(app.sessionGeneration)|\(app.isOfflineSession)|\(app.nav.navVersion)|\(query)") { await load() }
     }
 }
 
@@ -144,10 +144,7 @@ extension SearchResultsView {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("Top Results".localized)
 
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
-                spacing: 8
-            ) {
+            ContentPillGrid {
                 ForEach(topItems) { item in
                     switch item {
                     case .artist(let artist):
@@ -163,10 +160,7 @@ extension SearchResultsView {
                             app.openPlaylist(playlist)
                         }
                     case .song(let song):
-                        SongPillCard(
-                            song: song,
-                            isCurrent: app.player.currentSong?.id == song.id
-                        ) {
+                        SongPillCard(song: song) {
                             app.play(song, in: songs)
                         }
                     }
@@ -187,64 +181,51 @@ extension SearchResultsView {
     }
 }
 
-// MARK: - Album / Artist / Playlist horizontal shelves
 extension SearchResultsView {
 
     private var albumSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("Albums".localized)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 16) {
-                    ForEach(albums) { album in
-                        Button {
-                            app.openAlbumInLibrary(album)
-                        } label: {
-                            AlbumCard(album: album)
-                        }
-                        .buttonStyle(.plain)
+            HorizontalShelf {
+                ForEach(albums) { album in
+                    Button {
+                        app.openAlbumInLibrary(album)
+                    } label: {
+                        AlbumCard(album: album)
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(.vertical, 4)
             }
-            .scrollClipDisabled()
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 4)
         }
     }
 
     private var artistSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("Artists".localized)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 16) {
-                    ForEach(artists) { artist in
-                        ArtistTile(artist: artist)
-                    }
+            HorizontalShelf {
+                ForEach(artists) { artist in
+                    ArtistTile(artist: artist)
                 }
-                .padding(.vertical, 4)
             }
-            .scrollClipDisabled()
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 4)
         }
     }
 
     private func playlistSection(_ playlists: [PlaylistSummary]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("Playlists".localized)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 16) {
-                    ForEach(playlists) { playlist in
-                        Button {
-                            app.openPlaylist(playlist)
-                        } label: {
-                            PlaylistTile(playlist: playlist, width: 165)
-                        }
-                        .buttonStyle(.plain)
+            HorizontalShelf {
+                ForEach(playlists) { playlist in
+                    Button {
+                        app.openPlaylist(playlist)
+                    } label: {
+                        PlaylistTile(playlist: playlist, width: 165)
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(.vertical, 4)
             }
-            .scrollClipDisabled()
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 4)
         }
     }
 }
@@ -264,47 +245,69 @@ extension SearchResultsView {
         defer {
             if !Task.isCancelled { loading = false }
         }
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            artists = []
+            albums = []
+            songs = []
+            return
+        }
+        let epoch = app.activeSessionEpoch
         try? await Task.sleep(for: .milliseconds(300))
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
 
         if app.client == nil || app.isOfflineSession {
-            let lower = query.lowercased()
-            let allSongs = app.library.songs
-            let allAlbums = app.library.albums
-            let (filteredSongs, filteredAlbums) = await Task.detached(priority: .userInitiated) {
-                let matchedSongs = allSongs.filter {
-                    $0.displayTitle.lowercased().contains(lower) ||
-                    ($0.artist?.lowercased().contains(lower) ?? false) ||
-                    ($0.album?.lowercased().contains(lower) ?? false)
-                }
-                let matchedAlbums = allAlbums.filter {
-                    $0.displayName.lowercased().contains(lower) ||
-                    ($0.artist?.lowercased().contains(lower) ?? false)
-                }
-                return (matchedSongs, matchedAlbums)
-            }.value
-            guard !Task.isCancelled else { return }
-            songs = filteredSongs
-            albums = filteredAlbums
-            artists = []
+            await loadOfflineSearch(epoch: epoch)
             return
         }
 
-        guard let client = app.client, !query.isEmpty else { return }
+        guard let client = app.client else { return }
         do {
             let result = try await client.search3(query: query)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
             artists = result.artists
             albums  = result.albums
             songs   = result.songs
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
             artists = []
             albums  = []
             songs   = []
             searchError = error.localizedDescription
         }
+    }
+
+    private func loadOfflineSearch(epoch: UUID) async {
+        if app.library.songs.isEmpty && !app.isManualOffline {
+            await app.restoreCachedSongsIfNeeded()
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
+        }
+        let lower = query.lowercased()
+        let allSongs = app.isManualOffline
+            ? app.downloadedSongs
+            : (app.library.songs.isEmpty ? app.downloadedSongs : app.library.songs)
+        let allAlbums = app.playableAlbums(app.library.albums)
+        let indexedArtists = app.library.artistIndexes.flatMap { $0.artist ?? [] }
+        let allArtists = indexedArtists.isEmpty ? app.offlineArtists(from: app.downloadedSongs) : indexedArtists
+        let (filteredSongs, filteredAlbums, filteredArtists) = await Task.detached(priority: .userInitiated) {
+            let matchedSongs = allSongs.filter {
+                $0.displayTitle.lowercased().contains(lower) ||
+                ($0.artist?.lowercased().contains(lower) ?? false) ||
+                ($0.album?.lowercased().contains(lower) ?? false)
+            }
+            let matchedAlbums = allAlbums.filter {
+                $0.displayName.lowercased().contains(lower) ||
+                ($0.artist?.lowercased().contains(lower) ?? false)
+            }
+            let matchedArtists = allArtists.filter {
+                $0.name.lowercased().contains(lower)
+            }
+            return (matchedSongs, matchedAlbums, matchedArtists)
+        }.value
+        guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
+        songs = filteredSongs
+        albums = filteredAlbums
+        artists = filteredArtists
     }
 }

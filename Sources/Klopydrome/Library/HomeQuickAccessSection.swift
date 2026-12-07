@@ -1,7 +1,7 @@
 import SwiftUI
 import NavidromeClient
 
-enum HomeQuickAccessItem: Identifiable, Equatable {
+private enum HomeQuickAccessItem: Identifiable, Equatable {
     case playlist(PlaylistSummary)
     case artist(Artist)
     case album(SubsonicAlbum)
@@ -46,10 +46,7 @@ struct HomeQuickAccessSection: View {
     }
 
     private func skeletonGrid(forMask: Bool) -> some View {
-        LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
-            spacing: 8
-        ) {
+        ContentPillGrid {
             ForEach(0..<8, id: \.self) { _ in
                 SkeletonPillCard(forMask: forMask)
             }
@@ -61,10 +58,7 @@ struct HomeQuickAccessSection: View {
             Text("Quick Access".localized)
                 .font(.title3.bold())
 
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
-                spacing: 8
-            ) {
+            ContentPillGrid {
                 ForEach(items) { item in
                     switch item {
                     case .playlist(let playlist):
@@ -86,10 +80,11 @@ struct HomeQuickAccessSection: View {
     }
 
     private var quickAccessItems: [HomeQuickAccessItem] {
-        let recents = resolveRecentItems()
-        let favorites = resolveFavoriteItems()
-        let frequent = resolveFrequentItems()
-        let newest = resolveNewestItems()
+        let validAlbumIDs: Set<String>? = app.isOfflineSession ? app.offlinePlayableAlbumIDs : nil
+        let recents = resolveRecentItems(validAlbumIDs: validAlbumIDs)
+        let favorites = resolveFavoriteItems(validAlbumIDs: validAlbumIDs)
+        let frequent = resolveFrequentItems(validAlbumIDs: validAlbumIDs)
+        let newest = resolveNewestItems(validAlbumIDs: validAlbumIDs)
 
         var row1: [HomeQuickAccessItem] = []
         var row2: [HomeQuickAccessItem] = []
@@ -134,10 +129,18 @@ struct HomeQuickAccessSection: View {
         return row1 + row2
     }
 
-    private func resolveRecentItems() -> [HomeQuickAccessItem] {
+    private func filterOfflineAlbums(_ albums: [SubsonicAlbum], validAlbumIDs: Set<String>?) -> [SubsonicAlbum] {
+        guard let validAlbumIDs else { return albums }
+        return albums.filter { validAlbumIDs.contains($0.id) }
+    }
+
+    private func resolveRecentItems(validAlbumIDs: Set<String>?) -> [HomeQuickAccessItem] {
         var items: [HomeQuickAccessItem] = []
         let allPlaylists = app.library.playlists
-        let recentPlayedAlbums = app.library.homeShelves[.recent] ?? []
+        let recentPlayedAlbums = filterOfflineAlbums(
+            app.library.homeShelves[.recent] ?? [],
+            validAlbumIDs: validAlbumIDs
+        )
 
         let maxPlaylists = recentPlayedAlbums.isEmpty ? 4 : 2
         var playlistCount = 0
@@ -156,12 +159,16 @@ struct HomeQuickAccessSection: View {
         return items
     }
 
-    private func resolveFavoriteItems() -> [HomeQuickAccessItem] {
+    private func resolveFavoriteItems(validAlbumIDs: Set<String>?) -> [HomeQuickAccessItem] {
         var items: [HomeQuickAccessItem] = []
 
-        let hasOtherFavorites = !app.library.favoritesArtists.isEmpty ||
-            !app.library.favoritesAlbums.isEmpty ||
-            !(app.library.homeShelves[.starred] ?? []).isEmpty
+        let starredAlbums = filterOfflineAlbums(
+            !app.library.favoritesAlbums.isEmpty
+                ? app.library.favoritesAlbums
+                : (app.library.homeShelves[.starred] ?? []),
+            validAlbumIDs: validAlbumIDs
+        )
+        let hasOtherFavorites = !app.library.favoritesArtists.isEmpty || !starredAlbums.isEmpty
         let maxFollowed = hasOtherFavorites ? 2 : 4
         var followedCount = 0
         for id in app.followedPlaylistIDs {
@@ -176,9 +183,6 @@ struct HomeQuickAccessSection: View {
             items.append(.artist(artist))
         }
 
-        let starredAlbums = !app.library.favoritesAlbums.isEmpty
-            ? app.library.favoritesAlbums
-            : (app.library.homeShelves[.starred] ?? [])
         for album in starredAlbums {
             items.append(.album(album))
         }
@@ -186,13 +190,16 @@ struct HomeQuickAccessSection: View {
         return items
     }
 
-    private func resolveFrequentItems() -> [HomeQuickAccessItem] {
-        let frequent = app.library.homeShelves[.frequent] ?? []
+    private func resolveFrequentItems(validAlbumIDs: Set<String>?) -> [HomeQuickAccessItem] {
+        let frequent = filterOfflineAlbums(app.library.homeShelves[.frequent] ?? [], validAlbumIDs: validAlbumIDs)
         return frequent.map { .album($0) }
     }
 
-    private func resolveNewestItems() -> [HomeQuickAccessItem] {
-        let newest = app.library.homeShelves[.newest] ?? app.library.recentAlbums
+    private func resolveNewestItems(validAlbumIDs: Set<String>?) -> [HomeQuickAccessItem] {
+        let newest = filterOfflineAlbums(
+            app.library.homeShelves[.newest] ?? app.library.recentAlbums,
+            validAlbumIDs: validAlbumIDs
+        )
         return newest.map { .album($0) }
     }
 }

@@ -218,7 +218,9 @@ struct SongInfoSheet: View {
         isLoadingLyrics = true
         defer {
             isLoadingLyrics = false
-            lyricsLoaded = true
+            if !Task.isCancelled {
+                lyricsLoaded = true
+            }
         }
 
         if app.lyrics.loadedForSongID == song.id {
@@ -233,6 +235,7 @@ struct SongInfoSheet: View {
 
         guard let client = app.client else { return }
         if let result = await LyricsStore.fetchLyricsFromServer(song: song, client: client) {
+            guard !Task.isCancelled else { return }
             if !result.syncedLines.isEmpty {
                 lyricsLines = result.syncedLines.compactMap(\.value)
             } else if let plain = result.plainText, !plain.isEmpty {
@@ -247,14 +250,5 @@ struct SongInfoSheet: View {
 
     private var footer: some View {
         InfoSheetFooter(onClose: close)
-    }
-}
-
-extension AppState {
-    func inspectSong(_ song: SubsonicSong) {
-        inspectingSong = song
-        if MiniPlayerPanelController.shared.isPanelActive {
-            MiniPlayerPanelController.shared.closeForLibraryNavigation()
-        }
     }
 }

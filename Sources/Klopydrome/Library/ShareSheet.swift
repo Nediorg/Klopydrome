@@ -39,31 +39,6 @@ enum ShareError: LocalizedError {
     }
 }
 
-// MARK: - AppState helpers
-
-extension AppState {
-    func presentShare(_ target: ShareTarget) {
-        guard confirmOfflineAction() else { return }
-        presentInMainWindow { self.shareTarget = target }
-    }
-
-    func createShareLink(for target: ShareTarget, expires: Date?, downloadable: Bool,
-                         description: String? = nil) async throws -> String {
-        guard let api = navidrome else { throw ShareError.notConfigured }
-        do {
-            let share = try await api.createShare(resourceIds: [target.entityID],
-                                                  description: description,
-                                                  expiresAt: expires,
-                                                  downloadable: downloadable)
-            return api.baseURL.appendingPathComponent("share").appendingPathComponent(share.id).absoluteString
-        } catch let NavidromeAPIError.http(code, _) where code == 404 {
-            throw ShareError.sharingDisabled
-        }
-    }
-}
-
-// MARK: - Share sheet
-
 struct ShareSheet: View {
     @Environment(AppState.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -141,7 +116,7 @@ struct ShareSheet: View {
             .formStyle(.grouped)
 
             if expiry == .custom {
-                DatePicker("Expires".localized, selection: $customDate,
+                DatePicker("Expires".localized, selection: $customDate, in: Date()...,
                            displayedComponents: [.date, .hourAndMinute])
                     .datePickerStyle(.graphical)
                     .padding(8)
@@ -282,13 +257,13 @@ private enum ExpiryChoice: Identifiable, CaseIterable {
         case .oneWeek: return Date().addingTimeInterval(day * 7)
         case .oneMonth: return Date().addingTimeInterval(day * 30)
         case .oneYear: return Date().addingTimeInterval(day * 365)
-        case .indefinite: return Date().addingTimeInterval(day * 365 * 100)
+        case .indefinite: return nil
         case .custom: return nil
         }
     }
 }
 
-struct MultilineTextEditor: NSViewRepresentable {
+private struct MultilineTextEditor: NSViewRepresentable {
     @Binding var text: String
 
     func makeNSView(context: Context) -> NSScrollView {

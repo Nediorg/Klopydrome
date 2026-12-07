@@ -11,6 +11,7 @@ struct ArtistDetailView: View {
     @State private var loadingTopSongs = true
     @State var allSongs: [SubsonicSong] = []
     @State private var gatheringSongs = false
+    @State private var playTask: Task<Void, Never>?
     @State private var artistInfo: ArtistInfoPayload?
     @State private var showInfoSheet = false
 
@@ -27,9 +28,12 @@ struct ArtistDetailView: View {
     var albums: [SubsonicAlbum] { cachedAlbums }
     private var latestReleaseCandidate: SubsonicAlbum? { cachedLatestRelease }
 
-    private func updateCachedAlbums() {
+    func updateCachedAlbums() {
         let source = detail?.album ?? []
-        cachedAlbums = sortedAlbums(source, by: albumSort, descending: albumsDescending)
+        let starredIDs: Set<String>? = albumSort == .favorite
+            ? Set(source.filter { app.isStarred($0) }.map(\.id))
+            : nil
+        cachedAlbums = sortedAlbums(source, by: albumSort, descending: albumsDescending, starredIDs: starredIDs)
         cachedLatestRelease = source.max { lhs, rhs in
             let lhsYear = lhs.year ?? 0
             let rhsYear = rhs.year ?? 0
@@ -41,8 +45,7 @@ struct ArtistDetailView: View {
     private var roleLabel: String? {
         ArtistRole.primaryRole(
             roles: displayDetail.roles,
-            hasAlbums: !(albums.isEmpty && (displayDetail.albumCount ?? 0) == 0),
-            songs: allSongs
+            hasAlbums: !(albums.isEmpty && (displayDetail.albumCount ?? 0) == 0)
         )
     }
 
@@ -120,10 +123,14 @@ struct ArtistDetailView: View {
                 }
             )
         }
-        .task(id: "\(artist.id)|\(app.isOfflineSession)") { await load() }
+        .task(id: "\(artist.id)|\(app.isOfflineSession)|\(app.sessionGeneration)") { await load() }
         .onChange(of: detail) { updateCachedAlbums() }
         .onChange(of: albumSort) { updateCachedAlbums() }
         .onChange(of: albumsDescending) { updateCachedAlbums() }
+        .onDisappear {
+            playTask?.cancel()
+            playTask = nil
+        }
     }
 
     private func appearsOnSection() -> some View {
@@ -135,22 +142,18 @@ struct ArtistDetailView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(appearsOn) { album in
-                        Button {
-                            app.openAlbumInLibrary(album)
-                        } label: {
-                            AlbumCard(album: album, width: 150, showsYear: false, reservesTitleLines: true)
-                        }
-                        .buttonStyle(.plain)
+            HorizontalShelf(spacing: 12) {
+                ForEach(appearsOn) { album in
+                    Button {
+                        app.openAlbumInLibrary(album)
+                    } label: {
+                        AlbumCard(album: album, width: 150, showsYear: false, reservesTitleLines: true)
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 4)
             }
-            .scrollClipDisabled()
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 4)
         }
     }
 
@@ -158,28 +161,29 @@ struct ArtistDetailView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Similar Artists".localized)
                 .font(.title2.bold())
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 16) {
-                    ForEach(similar) { artist in
-                        ArtistTile(artist: artist)
-                    }
+            HorizontalShelf(spacing: 16) {
+                ForEach(similar) { artist in
+                    ArtistTile(artist: artist)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 4)
             }
-            .scrollClipDisabled()
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 4)
         }
     }
 
     private func gatherAndPlay() {
         guard !gatheringSongs else { return }
         gatheringSongs = true
-        Task {
+        let epoch = app.activeSessionEpoch
+        playTask?.cancel()
+        playTask = Task {
             defer { gatheringSongs = false }
             if allSongs.isEmpty {
-                allSongs = await allAlbumSongs()
+                let fetched = await allAlbumSongs()
+                guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
+                allSongs = fetched
             }
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
             let toPlay = !allSongs.isEmpty ? allSongs : (topSongs ?? [])
             if !toPlay.isEmpty { app.play(toPlay, at: 0) }
         }
@@ -224,6 +228,7 @@ struct ArtistDetailView: View {
         }
 
         let (resolvedID, fetchedDetail) = await resolveArtistID(client: client)
+        guard !Task.isCancelled else { return }
         if let fetchedDetail {
             withAnimation(.snappy(duration: 0.2)) {
                 detail = fetchedDetail
@@ -236,10 +241,11 @@ struct ArtistDetailView: View {
         async let tracksTask: Void = loadTracks(client: client, resolvedID: resolvedID, name: name)
 
         let (info, _) = await (infoTask, tracksTask)
+        guard !Task.isCancelled else { return }
         artistInfo = info
 
         if appearsOn.isEmpty && !hasSearchedAppearsOn {
-            await loadAppearsOn(client: client)
+            await loadAppearsOn(client: client, resolvedID: resolvedID)
         }
     }
 
@@ -280,19 +286,18 @@ struct ArtistDetailView: View {
         }
     }
 
-    private func loadAppearsOn(client: SubsonicClient) async {
+    private func loadAppearsOn(client: SubsonicClient, resolvedID: String) async {
         guard !hasSearchedAppearsOn else { return }
         hasSearchedAppearsOn = true
         let name = detail?.name ?? artist.name
         guard !name.isEmpty else { return }
         let result = try? await client.search3(query: name, artistCount: 0, albumCount: 0, songCount: 200)
-        guard let songs = result?.songs else { return }
-        let artistID = artist.id
+        guard !Task.isCancelled, let songs = result?.songs else { return }
         let artistName = name.lowercased()
         let seen = Set(albums.map(\.id))
         var grouped: [String: SubsonicSong] = [:]
         for song in songs {
-            guard song.artistId == artistID else { continue }
+            guard song.artistId == resolvedID else { continue }
             let albumID = song.albumId ?? ""
             guard !albumID.isEmpty, !seen.contains(albumID) else { continue }
             if let albumArtist = song.albumArtist, albumArtist.lowercased() == artistName { continue }
@@ -312,8 +317,8 @@ struct ArtistDetailView: View {
     }
 }
 
-enum ArtistRole {
-    static func primaryRole(roles: [String]?, hasAlbums: Bool, songs: [SubsonicSong]) -> String {
+private enum ArtistRole {
+    static func primaryRole(roles: [String]?, hasAlbums: Bool) -> String {
         let normalized = roles?.map { $0.lowercased() } ?? []
         if hasAlbums || normalized.contains("albumartist") {
             return "Album artist".localized
@@ -332,13 +337,8 @@ private extension ArtistDetailView {
     var albumsShelf: some View {
         ExpandableAlbumShelf(
             albums: albums,
-            cardWidth: 150,
-            gridSpacing: 12,
-            carouselSpacing: 12,
+            style: .compact,
             showsYear: true,
-            reservesTitleLines: true,
-            contentVerticalPadding: 8,
-            contentHorizontalPadding: 4,
             resetID: artist.id
         ) {
             AlbumSortMenu(sort: $albumSort, descending: $albumsDescending)
