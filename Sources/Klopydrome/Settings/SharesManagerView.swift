@@ -8,6 +8,8 @@ struct SharesManagerView: View {
     @State private var shares: [SubsonicShare] = []
     @State private var loading = true
     @State private var loadError: String?
+    @State private var revokeError: String?
+    @State private var loadTask: Task<Void, Never>?
     @State private var sharePendingRevocation: SubsonicShare?
     @State private var copiedShareID: String?
     @State private var sortOrder = [KeyPathComparator(\SubsonicShare.sortCreated, order: .reverse)]
@@ -19,11 +21,11 @@ struct SharesManagerView: View {
     var body: some View {
         Group {
             if let loadError {
-                LibraryUnavailableView(
+                DetailUnavailableView(
                     title: "Failed to load links".localized,
                     systemImage: "wifi.exclamationmark",
                     message: loadError,
-                    retry: { Task { await load() } }
+                    onRetry: { triggerLoad() }
                 )
             } else if loading && shares.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -39,12 +41,31 @@ struct SharesManagerView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: app.sessionGeneration) {
-            await load()
+            await runLoad()
         }
         .onChange(of: app.isConnected) { _, isConnected in
             if isConnected {
-                Task { await load() }
+                triggerLoad()
+            } else {
+                loadTask?.cancel()
+                shares = []
+                loadError = nil
+                loading = false
             }
+        }
+        .onDisappear {
+            loadTask?.cancel()
+        }
+        .alert(
+            "Failed to revoke link".localized,
+            isPresented: Binding(
+                get: { revokeError != nil },
+                set: { if !$0 { revokeError = nil } }
+            )
+        ) {
+            Button("Close".localized, role: .cancel) { revokeError = nil }
+        } message: {
+            Text(revokeError ?? "")
         }
         .confirmationDialog(
             "Revoke link?".localized,
@@ -127,26 +148,42 @@ struct SharesManagerView: View {
         }
     }
 
+    private func triggerLoad() {
+        loadTask?.cancel()
+        loadTask = Task { await load() }
+    }
+
+    private func runLoad() async {
+        loadTask?.cancel()
+        let task = Task { await load() }
+        loadTask = task
+        await task.value
+    }
+
     private func load() async {
         guard !Task.isCancelled else { return }
         guard let client = app.client, !app.isOfflineSession else {
+            shares = []
+            loadError = nil
             loading = false
             return
         }
+        let epoch = app.activeSessionEpoch
+        shares = []
         loading = true
         loadError = nil
         defer {
-            if !Task.isCancelled {
+            if !Task.isCancelled && app.activeSessionEpoch == epoch {
                 loading = false
             }
         }
         do {
             let fetched = try await client.getShares()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, app.activeSessionEpoch == epoch else { return }
             shares = fetched
             loadError = nil
         } catch {
-            if error is CancellationError || Task.isCancelled { return }
+            if error is CancellationError || Task.isCancelled || app.activeSessionEpoch != epoch { return }
             let nsError = error as NSError
             if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
             loadError = error.localizedDescription
@@ -154,16 +191,18 @@ struct SharesManagerView: View {
     }
 
     private func revoke(_ share: SubsonicShare) {
-        guard let client = app.client else { return }
+        guard let client = app.client, !app.isOfflineSession else { return }
+        let epoch = app.activeSessionEpoch
         Task {
             do {
                 try await client.deleteShare(id: share.id)
+                guard app.activeSessionEpoch == epoch else { return }
                 shares.removeAll { $0.id == share.id }
             } catch {
-                if error is CancellationError || Task.isCancelled { return }
+                if error is CancellationError || Task.isCancelled || app.activeSessionEpoch != epoch { return }
                 let nsError = error as NSError
                 if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
-                loadError = error.localizedDescription
+                revokeError = error.localizedDescription
             }
         }
     }

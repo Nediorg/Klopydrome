@@ -5,6 +5,7 @@ struct GeneralSettingsView: View {
     @Environment(AppState.self) private var app
     @State private var showLogout = false
     @State private var profileToDelete: ServerProfile?
+    @State private var notificationPermissionDenied = false
 
     var body: some View {
         Form {
@@ -22,6 +23,10 @@ struct GeneralSettingsView: View {
             accountSection
 
             offlineSection
+
+            notificationsSection
+
+            warningsSection
         }
         .formStyle(.grouped)
         .padding()
@@ -119,6 +124,63 @@ struct GeneralSettingsView: View {
         }
     }
 
+    private var trackNotificationsBinding: Binding<Bool> {
+        Binding(
+            get: { app.serverConfig.effectiveTrackNotificationsEnabled },
+            set: { enabled in
+                notificationPermissionDenied = false
+                app.serverConfig.trackNotificationsEnabled = enabled
+                app.persist()
+                if enabled {
+                    Task {
+                        let granted = await TrackNotificationCenter.shared.requestAuthorization()
+                        if !granted, TrackNotificationCenter.isSupportedEnvironment {
+                            app.serverConfig.trackNotificationsEnabled = false
+                            app.persist()
+                            notificationPermissionDenied = true
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private var notificationsSection: some View {
+        Section {
+            Toggle(
+                "Notify on track change".localized,
+                isOn: trackNotificationsBinding
+            )
+            .disabled(!TrackNotificationCenter.isSupportedEnvironment)
+
+            if notificationPermissionDenied {
+                HStack {
+                    Text("Notifications are disabled in System Settings.".localized)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Open System Settings".localized) {
+                        if let url = URL(
+                            string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+                        ) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Notifications".localized)
+        }
+    }
+
+    private var warningsSection: some View {
+        Section {
+            Button("Reset Warnings".localized) {
+                app.resetSuppressedWarnings()
+            }
+            .disabled(!app.hasSuppressedWarnings)
+        }
+    }
+
     private var connectionStatusLabel: String {
         switch app.connectionState {
         case .online:
@@ -157,7 +219,7 @@ struct GeneralSettingsView: View {
 
 // MARK: - Profiles Section
 
-struct ProfilesSettingsSection: View {
+private struct ProfilesSettingsSection: View {
     let profiles: [ServerProfile]
     let activeProfileID: ServerProfile.ID?
     let onSelect: (ServerProfile) -> Void

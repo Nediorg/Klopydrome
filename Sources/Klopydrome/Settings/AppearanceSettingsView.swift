@@ -20,17 +20,13 @@ struct AppearanceSettingsView: View {
 
     private var appearanceSection: some View {
         Section {
-            Picker("Theme".localized, selection: Bindable(app).serverConfig.theme) {
-                Text("System Default".localized).tag(AppTheme?.none)
-                ForEach([AppTheme.dark, AppTheme.light]) { theme in
-                    Text(theme.label.localized).tag(AppTheme?.some(theme))
+            Picker("Theme".localized, selection: Bindable(app).serverConfig.theme.default(.system)) {
+                ForEach(AppTheme.allCases) { theme in
+                    Text(theme.label.localized).tag(theme)
                 }
             }
 
-            Picker("Cover resolution".localized, selection: Binding<CoverResolution>(
-                get: { app.serverConfig.coverResolution ?? .high },
-                set: { app.serverConfig.coverResolution = $0 }
-            )) {
+            Picker("Cover resolution".localized, selection: Bindable(app).serverConfig.coverResolution.default(.high)) {
                 ForEach(CoverResolution.allCases) { resolution in
                     Text(resolution.label).tag(resolution)
                 }
@@ -59,17 +55,15 @@ struct AppearanceSettingsView: View {
 
     private var lyricsSection: some View {
         Section {
-            Picker("Font Size".localized, selection: Bindable(app).serverConfig.lyricsFontSize) {
-                Text("Standard".localized).tag(LyricsFontSize?.none)
-                ForEach(LyricsFontSize.allCases.filter { $0 != .standard }) { size in
-                    Text(size.label.localized).tag(LyricsFontSize?.some(size))
+            Picker("Font Size".localized, selection: Bindable(app).serverConfig.lyricsFontSize.default(.standard)) {
+                ForEach(LyricsFontSize.allCases) { size in
+                    Text(size.label.localized).tag(size)
                 }
             }
 
-            Picker("Animation Style".localized, selection: Bindable(app).serverConfig.lyricsAnimationMotion) {
-                Text("Smooth".localized).tag(LyricsAnimationMotion?.none)
-                ForEach(LyricsAnimationMotion.allCases.filter { $0 != .smooth }) { motion in
-                    Text(motion.label.localized).tag(LyricsAnimationMotion?.some(motion))
+            Picker("Animation Style".localized, selection: Bindable(app).serverConfig.lyricsAnimationMotion.default(.smooth)) {
+                ForEach(LyricsAnimationMotion.allCases) { motion in
+                    Text(motion.label.localized).tag(motion)
                 }
             }
 

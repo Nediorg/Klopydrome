@@ -11,10 +11,8 @@ struct CacheSettingsView: View {
     @State private var reloadToken = 0
     private let mib = 1024 * 1024
     private let gib = 1024 * 1024 * 1024
-    private let defaultStreamLimit = 2
-    private let defaultTotalLimit = 4
-    private var defaultStreamBytes: Int { defaultStreamLimit * gib }
-    private var defaultTotalBytes: Int { defaultTotalLimit * gib }
+    private var defaultStreamBytes: Int { CacheLimits.default.maxStreamsBytes }
+    private var defaultTotalBytes: Int { CacheLimits.default.maxTotalBytes }
     private var configuredStreamLimit: Int? {
         app.serverConfig.streamCacheLimitBytes
     }
@@ -64,11 +62,23 @@ struct CacheSettingsView: View {
         )
     }
 
+    private var cachePlaylistsBinding: Binding<Bool> {
+        Binding(
+            get: { app.serverConfig.effectiveCachePlaylists },
+            set: { enabled in
+                app.serverConfig.cachePlaylists = enabled
+                if enabled {
+                    app.cacheAllPlaylists()
+                }
+            }
+        )
+    }
+
     var body: some View {
         Form {
             Section {
                 Toggle(
-                    "Save played songs".localized,
+                    "Save played tracks".localized,
                     isOn: Bindable(app).serverConfig.cacheEnabled
                 )
                 Toggle(
@@ -86,8 +96,13 @@ struct CacheSettingsView: View {
                     isOn: cacheStarredArtistsBinding
                 )
                 .disabled(!app.serverConfig.cacheEnabled)
+                Toggle(
+                    "Favorite playlists".localized,
+                    isOn: cachePlaylistsBinding
+                )
+                .disabled(!app.serverConfig.cacheEnabled)
             } header: {
-                Text("Cache for offline listening".localized)
+                Text("Automatic Caching".localized)
             } footer: {
                 Text(
                     "Automatically saves selected library items for playback without internet.".localized
@@ -103,23 +118,39 @@ struct CacheSettingsView: View {
                     totalLimit: effectiveTotalLimit
                 )
 
-                Button("Clear Cache…".localized, role: .destructive) {
-                    showConfirmation = true
+                Menu("Clear Cache".localized) {
+                    Button("Clear Playback Cache".localized) {
+                        Task {
+                            await app.clearAudioPlaybackCache()
+                            reloadToken &+= 1
+                        }
+                    }
+                    Button("Clear Cover Art".localized) {
+                        Task {
+                            await app.clearCoverCache()
+                            reloadToken &+= 1
+                        }
+                    }
+                    Divider()
+                    Button("Clear All Cache…".localized, role: .destructive) {
+                        showConfirmation = true
+                    }
                 }
+                .fixedSize()
             }
 
             Section("Cache Limits".localized) {
                 CacheBudgetSection(
                     title: "Audio Cache".localized,
                     selectedLimit: configuredStreamLimit,
-                    automaticValue: effectiveStreamLimit,
+                    automaticValue: defaultStreamBytes,
                     choices: CacheLimitPreset.all,
                     onSelect: selectStreamLimit
                 )
                 CacheBudgetSection(
                     title: "Total Cache".localized,
                     selectedLimit: configuredTotalLimit,
-                    automaticValue: effectiveTotalLimit,
+                    automaticValue: defaultTotalBytes,
                     choices: CacheLimitPreset.all,
                     onSelect: selectTotalLimit
                 )
@@ -218,10 +249,8 @@ private struct CacheUsageOverview: View {
     let usedTotal: Int
     let totalLimit: Int?
 
-    private let megabyte = 1024 * 1024
-
     private var effectiveLimit: Int {
-        totalLimit ?? 2_000 * megabyte
+        totalLimit ?? CacheLimits.default.maxTotalBytes
     }
 
     private var knownUsage: Int {
@@ -267,7 +296,7 @@ private struct CacheUsageOverview: View {
 
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 3)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .fill(.quaternary)
 
                     HStack(spacing: 1) {
@@ -277,6 +306,8 @@ private struct CacheUsageOverview: View {
                         }
                     }
                 }
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
             }
             .frame(height: 12)
             .accessibilityElement(children: .ignore)
@@ -340,6 +371,14 @@ private struct CacheBudgetSection: View {
     let choices: [CacheLimitPreset]
     let onSelect: (Int?) -> Void
 
+    private var automaticDescription: String {
+        CacheLimitPreset.title(for: automaticValue)
+            ?? ByteCountFormatter.string(
+                fromByteCount: Int64(automaticValue),
+                countStyle: .binary
+            )
+    }
+
     private var limitDescription: String {
         CacheLimitPreset.title(for: selectedLimit ?? automaticValue)
             ?? ByteCountFormatter.string(
@@ -366,7 +405,7 @@ private struct CacheBudgetSection: View {
                 L10n.format("format.storage.limitTitle", title.localized),
                 selection: Binding(get: { selectedLimit }, set: onSelect)
             ) {
-                Text(L10n.format("format.storage.automaticLimit", limitDescription.localized)).tag(Int?.none)
+                Text(L10n.format("format.storage.automaticLimit", automaticDescription.localized)).tag(Int?.none)
                 Divider()
                 ForEach(displayChoices) { preset in
                     Text(preset.title.localized).tag(Optional(preset.bytes))
@@ -378,7 +417,7 @@ private struct CacheBudgetSection: View {
             .frame(minWidth: 140, alignment: .trailing)
             .accessibilityLabel(L10n.format("format.storage.limitTitle", title.localized))
             .accessibilityValue(selectedLimit == nil
-                ? L10n.format("format.storage.automaticLimit", limitDescription.localized)
+                ? L10n.format("format.storage.automaticLimit", automaticDescription.localized)
                 : limitDescription.localized)
         }
         .padding(.vertical, 2)
