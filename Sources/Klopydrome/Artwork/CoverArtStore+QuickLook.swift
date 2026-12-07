@@ -26,43 +26,94 @@ extension CoverArtStore {
     static let tempCoversDirectory: URL = {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("KlopydromeCovers", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-            for item in items {
-                try? FileManager.default.removeItem(at: item)
-            }
-        }
         return dir
     }()
+
+    static func clearTempCovers() {
+        let dir = tempCoversDirectory
+        let cutoff = Date()
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            guard let items = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey]
+            ) else { return }
+            for item in items {
+                let mdate = (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if mdate <= cutoff {
+                    try? fm.removeItem(at: item)
+                }
+            }
+        }
+    }
 
     static let quickLookCandidateSizes = [1000, 720, 1200, 2048, 0, 750, 500, 480, 360, 240, 200, 160, 80]
     private static let maxTempCoverFiles = 20
 
-    func cachedQuickLookFileURL(coverArt: String?, displayPixels: Int = 1000) -> URL? {
-        guard let coverArt, !coverArt.isEmpty, let cache else { return nil }
+    private static func imageExtension(forFileAt url: URL) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: url),
+              let header = try? handle.read(upToCount: 12),
+              header.count >= 4 else {
+            return "jpg"
+        }
+        if header.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "png" }
+        if header.count >= 12,
+           header[0] == 0x52, header[1] == 0x49, header[2] == 0x46, header[3] == 0x46,
+           header[8] == 0x57, header[9] == 0x45, header[10] == 0x42, header[11] == 0x50 {
+            return "webp"
+        }
+        if header.starts(with: [0x47, 0x49, 0x46, 0x38]) { return "gif" }
+        return "jpg"
+    }
 
-        let targetURL = Self.tempCoversDirectory.appendingPathComponent("cover-\(coverArt).jpg")
-        if let values = try? targetURL.resourceValues(forKeys: [.isSymbolicLinkKey, .fileSizeKey]) {
-            if values.isSymbolicLink == true {
-                try? FileManager.default.removeItem(at: targetURL)
-            } else if let size = values.fileSize, size > 0 {
-                return targetURL
+    private static func safeQuickLookFilename(coverArt: String, full: Bool, ext: String = "jpg") -> String {
+        let key = CacheManager.coverKey(coverArt: coverArt, size: full ? 0 : 1000)
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let sanitized = String(key.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" })
+        let trimmed = String(sanitized.prefix(120))
+        return full ? "cover-\(trimmed)-full.\(ext)" : "cover-\(trimmed).\(ext)"
+    }
+
+    func cachedQuickLookFileURL(coverArt: String?, displayPixels: Int = 1000) -> URL? {
+        guard let coverArt, !coverArt.isEmpty else { return nil }
+        let activeCache = cache
+
+        for ext in ["jpg", "png", "webp", "gif"] {
+            let candidateURL = Self.tempCoversDirectory.appendingPathComponent(
+                Self.safeQuickLookFilename(coverArt: coverArt, full: false, ext: ext)
+            )
+            if let values = try? candidateURL.resourceValues(forKeys: [.isSymbolicLinkKey, .fileSizeKey]) {
+                if values.isSymbolicLink == true {
+                    try? FileManager.default.removeItem(at: candidateURL)
+                } else if let size = values.fileSize, size > 0 {
+                    return candidateURL
+                }
             }
         }
 
-        for candidate in Self.quickLookCandidateSizes {
-            let key = CacheManager.coverKey(coverArt: coverArt, size: candidate)
-            let sourceURL = cache.fileURL(for: .covers, key: key)
-            if FileManager.default.fileExists(atPath: sourceURL.path),
-               let size = (try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize), size > 0 {
-                if copyToTemp(from: sourceURL, to: targetURL) {
-                    Self.scheduleTempCoverPrune(keeping: targetURL)
-                    return targetURL
+        if let activeCache {
+            for candidate in Self.quickLookCandidateSizes {
+                let key = CacheManager.coverKey(coverArt: coverArt, size: candidate)
+                let sourceURL = activeCache.fileURL(for: .covers, key: key)
+                if FileManager.default.fileExists(atPath: sourceURL.path),
+                   let size = (try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize), size > 0 {
+                    let ext = Self.imageExtension(forFileAt: sourceURL)
+                    let targetURL = Self.tempCoversDirectory.appendingPathComponent(
+                        Self.safeQuickLookFilename(coverArt: coverArt, full: false, ext: ext)
+                    )
+                    if copyToTemp(from: sourceURL, to: targetURL) {
+                        Self.scheduleTempCoverPrune(keeping: targetURL)
+                        return targetURL
+                    }
                 }
             }
         }
 
         if let image = anyCachedImage(coverArt: coverArt, preferredDisplayPixels: displayPixels),
            let jpegData = Self.encodeJPEG(image: image) {
+            let targetURL = Self.tempCoversDirectory.appendingPathComponent(
+                Self.safeQuickLookFilename(coverArt: coverArt, full: false, ext: "jpg")
+            )
             try? jpegData.write(to: targetURL, options: .atomic)
             Self.scheduleTempCoverPrune(keeping: targetURL)
             return targetURL
@@ -85,19 +136,22 @@ extension CoverArtStore {
     }
 
     func fullCoverFileURL(coverArt: String?) async -> URL? {
-        guard let coverArt, !coverArt.isEmpty, let cache else { return nil }
+        guard let coverArt, !coverArt.isEmpty, let activeCache = cache else { return nil }
         let fullKey = CacheManager.coverKey(coverArt: coverArt, size: 0)
-        let sourceURL = cache.fileURL(for: .covers, key: fullKey)
-        let targetURL = Self.tempCoversDirectory.appendingPathComponent("cover-\(coverArt)-full.jpg")
+        let sourceURL = activeCache.fileURL(for: .covers, key: fullKey)
 
         let copiedExisting = await Task.detached(priority: .utility) { [weak self] () -> URL? in
             guard let self,
                   FileManager.default.fileExists(atPath: sourceURL.path),
                   let size = (try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize),
-                  size > 0,
-                  self.copyToTemp(from: sourceURL, to: targetURL) else {
+                  size > 0 else {
                 return nil
             }
+            let ext = Self.imageExtension(forFileAt: sourceURL)
+            let targetURL = Self.tempCoversDirectory.appendingPathComponent(
+                Self.safeQuickLookFilename(coverArt: coverArt, full: true, ext: ext)
+            )
+            guard self.copyToTemp(from: sourceURL, to: targetURL) else { return nil }
             Self.pruneTempCoversIfNeeded(keeping: targetURL)
             return targetURL
         }.value
@@ -109,10 +163,14 @@ extension CoverArtStore {
         guard case .image = outcome else { return nil }
         return await Task.detached(priority: .utility) { [weak self] () -> URL? in
             guard let self,
-                  FileManager.default.fileExists(atPath: sourceURL.path),
-                  self.copyToTemp(from: sourceURL, to: targetURL) else {
+                  FileManager.default.fileExists(atPath: sourceURL.path) else {
                 return nil
             }
+            let ext = Self.imageExtension(forFileAt: sourceURL)
+            let targetURL = Self.tempCoversDirectory.appendingPathComponent(
+                Self.safeQuickLookFilename(coverArt: coverArt, full: true, ext: ext)
+            )
+            guard self.copyToTemp(from: sourceURL, to: targetURL) else { return nil }
             Self.pruneTempCoversIfNeeded(keeping: targetURL)
             return targetURL
         }.value

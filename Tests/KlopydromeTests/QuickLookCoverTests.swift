@@ -74,6 +74,10 @@ final class QuickLookCoverTests: XCTestCase {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let cache = CacheManager(rootURL: tempDir)
         store.configure(client: nil, cache: cache)
+        defer {
+            store.configure(client: nil, cache: nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
 
         let coverId = "test-disk-\(UUID().uuidString)"
         let dummyData = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46])
@@ -90,7 +94,6 @@ final class QuickLookCoverTests: XCTestCase {
             XCTAssertEqual(values?.fileSize, dummyData.count)
             try? FileManager.default.removeItem(at: url)
         }
-        try? FileManager.default.removeItem(at: tempDir)
     }
 
     func testCachedQuickLookFileURLMultiSizeFallback() async throws {
@@ -98,6 +101,10 @@ final class QuickLookCoverTests: XCTestCase {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let cache = CacheManager(rootURL: tempDir)
         store.configure(client: nil, cache: cache)
+        defer {
+            store.configure(client: nil, cache: nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
 
         let coverId = "test-fallback-\(UUID().uuidString)"
         let dummyData = Data([0xFF, 0xD8, 0xFF, 0xE0])
@@ -110,7 +117,6 @@ final class QuickLookCoverTests: XCTestCase {
             XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
             try? FileManager.default.removeItem(at: url)
         }
-        try? FileManager.default.removeItem(at: tempDir)
     }
 
     func testCachedQuickLookFileURLInMemoryFallback() {
@@ -169,6 +175,10 @@ final class QuickLookCoverTests: XCTestCase {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let cache = CacheManager(rootURL: tempDir)
         store.configure(client: nil, cache: cache)
+        defer {
+            store.configure(client: nil, cache: nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
 
         let coverId = "test-full-\(UUID().uuidString)"
         let dummyData = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46])
@@ -182,6 +192,5 @@ final class QuickLookCoverTests: XCTestCase {
             XCTAssertTrue(url.path.hasSuffix("-full.jpg"))
             try? FileManager.default.removeItem(at: url)
         }
-        try? FileManager.default.removeItem(at: tempDir)
     }
 }

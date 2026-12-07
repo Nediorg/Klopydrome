@@ -1,12 +1,25 @@
 import Foundation
 import NavidromeClient
 import AppKit
+import Observation
 import os
 
 let coverLogger = Logger(subsystem: "Klopydrome", category: "covers")
 
+@MainActor
+@Observable
+final class CoverArtRefreshSignal {
+    private(set) var token = 0
+
+    func bump() {
+        token &+= 1
+    }
+}
+
 final class CoverArtStore: @unchecked Sendable {
     static let shared = CoverArtStore()
+
+    @MainActor let refreshSignal = CoverArtRefreshSignal()
 
     struct ImageBox: @unchecked Sendable { let image: NSImage? }
 
@@ -51,19 +64,59 @@ final class CoverArtStore: @unchecked Sendable {
 
     let gate = AsyncGate(capacity: CoverArtStore.maxConcurrentFetches)
 
-    private(set) var client: SubsonicClient?
-    private(set) var cache: CacheManager?
-    private(set) var coverResolution: CoverResolution = .high
-    private(set) var adaptiveCellularDataEnabled: Bool = true
+    struct ConfigurationSnapshot: @unchecked Sendable {
+        let client: SubsonicClient?
+        let cache: CacheManager?
+        let coverResolution: CoverResolution
+        let adaptiveCellularDataEnabled: Bool
+    }
+
+    private var _client: SubsonicClient?
+    private var _cache: CacheManager?
+    private var _coverResolution: CoverResolution = .high
+    private var _adaptiveCellularDataEnabled: Bool = true
+    private var _isLowPowerModeEnabled: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
+    private var powerStateObserver: NSObjectProtocol?
+    private var foregroundRefreshObserver: NSObjectProtocol?
+
+    var client: SubsonicClient? {
+        lock.withLock { _client }
+    }
+
+    var cache: CacheManager? {
+        lock.withLock { _cache }
+    }
+
+    var coverResolution: CoverResolution {
+        lock.withLock { _coverResolution }
+    }
+
+    var adaptiveCellularDataEnabled: Bool {
+        lock.withLock { _adaptiveCellularDataEnabled }
+    }
+
+    func configurationSnapshot() -> ConfigurationSnapshot {
+        lock.withLock {
+            ConfigurationSnapshot(
+                client: _client,
+                cache: _cache,
+                coverResolution: _coverResolution,
+                adaptiveCellularDataEnabled: _adaptiveCellularDataEnabled
+            )
+        }
+    }
 
     var effectiveCoverResolution: CoverResolution {
-        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+        let (isLowPower, adaptive, configured) = lock.withLock {
+            (_isLowPowerModeEnabled, _adaptiveCellularDataEnabled, _coverResolution)
+        }
+        if isLowPower {
             return .low
         }
-        if adaptiveCellularDataEnabled && NetworkMonitor.shared.isConstrainedOrExpensive {
+        if adaptive && NetworkMonitor.shared.isConstrainedOrExpensive {
             return .low
         }
-        return coverResolution
+        return configured
     }
 
     private init() {
@@ -73,6 +126,23 @@ final class CoverArtStore: @unchecked Sendable {
             self?.handleMemoryEviction(image)
         }
         memory.delegate = cacheDelegate
+        powerStateObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            let enabled = ProcessInfo.processInfo.isLowPowerModeEnabled
+            self?.lock.withLock { self?._isLowPowerModeEnabled = enabled }
+        }
+        foregroundRefreshObserver = NotificationCenter.default.addObserver(
+            forName: .foregroundRefreshRequested,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshSignal.bump()
+            }
+        }
     }
 
     func configure(
@@ -81,30 +151,37 @@ final class CoverArtStore: @unchecked Sendable {
         coverResolution: CoverResolution? = nil,
         adaptiveCellularDataEnabled: Bool? = nil
     ) {
-        let (toCancel, shouldClearMemory, shouldNotify): ([InflightTask]?, Bool, Bool) = lock.withLock {
-            let identityChanged = self.client !== client
-            let clientBecameAvailable = self.client == nil && client != nil
-            self.client = client
-            self.cache = cache
+        let (toCancel, shouldClearMemory, shouldNotify, shouldBumpRefresh): ([InflightTask]?, Bool, Bool, Bool) = lock.withLock {
+            let identityChanged = _client !== client
+            let clientBecameAvailable = _client == nil && client != nil
+            let resolutionChanged = coverResolution != nil && coverResolution != _coverResolution
+            _client = client
+            _cache = cache
             if let coverResolution {
-                self.coverResolution = coverResolution
+                _coverResolution = coverResolution
             }
             if let adaptiveCellularDataEnabled {
-                self.adaptiveCellularDataEnabled = adaptiveCellularDataEnabled
+                _adaptiveCellularDataEnabled = adaptiveCellularDataEnabled
             }
-            guard identityChanged else { return (nil, false, false) }
+            guard identityChanged || resolutionChanged else { return (nil, false, false, false) }
             failedKeys.removeAll()
             cachedSizes.removeAll()
             imageKeys.removeAll()
             let holders = Array(inflight.values)
             inflight.removeAll()
-            return (holders, !clientBecameAvailable, true)
+            return (holders, !clientBecameAvailable || resolutionChanged, identityChanged, resolutionChanged)
         }
         if shouldClearMemory {
             memory.removeAllObjects()
+            Self.clearTempCovers()
         }
         if let toCancel {
             for holder in toCancel { holder.task.cancel() }
+        }
+        if shouldBumpRefresh {
+            Task { @MainActor in
+                self.refreshSignal.bump()
+            }
         }
         if shouldNotify {
             DispatchQueue.main.async {
@@ -120,24 +197,7 @@ final class CoverArtStore: @unchecked Sendable {
             imageKeys.removeAll()
         }
         memory.removeAllObjects()
-    }
-
-    func exactCachedImage(coverArt: String?, size: Int) -> NSImage? {
-        guard let coverArt, !coverArt.isEmpty else { return nil }
-        let requested = effectiveCoverResolution.requestedSize(forDisplayPixels: size)
-        let key = "\(coverArt)-\(requested.map(String.init) ?? "orig")"
-        return memory.object(forKey: key as NSString)
-    }
-
-    func cachedImage(coverArt: String?, size: Int) -> NSImage? {
-        guard let coverArt, !coverArt.isEmpty else { return nil }
-        let requested = effectiveCoverResolution.requestedSize(forDisplayPixels: size)
-        let key = "\(coverArt)-\(requested.map(String.init) ?? "orig")"
-        if let exact = memory.object(forKey: key as NSString) {
-            return exact
-        }
-        guard let fallback = largerCachedImage(for: coverArt, requested: requested) else { return nil }
-        return fallback
+        Self.clearTempCovers()
     }
 
     func image(coverArt: String?, size: Int) async -> ImageBox {
@@ -285,14 +345,29 @@ final class CoverArtStore: @unchecked Sendable {
             break
         }
     }
+}
 
-    private static func cost(of image: NSImage) -> Int {
+private extension CoverArtStore {
+    static func cost(of image: NSImage) -> Int {
         if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
             return rep.pixelsWide * rep.pixelsHigh * 4
         }
         let width = max(1, Int(image.size.width.rounded()))
         let height = max(1, Int(image.size.height.rounded()))
         return width * height * 4
+    }
+}
+
+extension CoverArtStore {
+    func cachedImage(coverArt: String?, size: Int) -> NSImage? {
+        guard let coverArt, !coverArt.isEmpty else { return nil }
+        let requested = effectiveCoverResolution.requestedSize(forDisplayPixels: size)
+        let key = "\(coverArt)-\(requested.map(String.init) ?? "orig")"
+        if let exact = memory.object(forKey: key as NSString) {
+            return exact
+        }
+        guard let fallback = largerCachedImage(for: coverArt, requested: requested) else { return nil }
+        return fallback
     }
 }
 
@@ -307,7 +382,9 @@ private extension CoverArtStore {
             }
         }
     }
+}
 
+extension CoverArtStore {
     func largerCachedImage(for coverArt: String, requested: Int?) -> NSImage? {
         guard let requested else { return nil }
         let sizes = lock.withLock { cachedSizes[coverArt] }

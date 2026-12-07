@@ -20,11 +20,11 @@ actor AsyncGate {
         let waiter = Waiter()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                waiter.continuation = continuation
                 if Task.isCancelled {
                     waiter.cancelled = true
-                    Task { await self.resume(waiter, acquired: false) }
+                    continuation.resume(returning: false)
                 } else {
+                    waiter.continuation = continuation
                     waiters.append(waiter)
                 }
             }
@@ -60,11 +60,5 @@ actor AsyncGate {
         let cont = waiter.continuation
         waiter.continuation = nil
         cont?.resume(returning: false)
-    }
-
-    private func resume(_ waiter: Waiter, acquired: Bool) {
-        let cont = waiter.continuation
-        waiter.continuation = nil
-        cont?.resume(returning: acquired)
     }
 }

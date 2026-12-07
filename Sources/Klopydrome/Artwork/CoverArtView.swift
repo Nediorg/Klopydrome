@@ -21,6 +21,7 @@ struct CoverArtView: View {
     @State private var image: NSImage?
     @State private var previousImage: NSImage?
     @State private var renderedCoverArt: String?
+    @State private var renderedBucketSize: Int = 0
     @State private var previousCoverArt: String?
     @State private var loadFailed = false
     @State private var retryNonce = 0
@@ -36,13 +37,15 @@ struct CoverArtView: View {
             _image = State(initialValue: nil)
             _renderedCoverArt = State(initialValue: nil)
         } else {
-            let cached = CoverArtStore.shared.exactCachedImage(coverArt: coverArt, size: Int(size * 2))
+            let cached = CoverArtStore.shared.cachedImage(coverArt: coverArt, size: Int(size * 2))
             _image = State(initialValue: cached)
             _renderedCoverArt = State(initialValue: cached != nil ? coverArt : nil)
         }
     }
 
     var body: some View {
+        let needsRefreshToken = (coverArt?.isEmpty == false) && (image == nil || renderedCoverArt != coverArt || loadFailed)
+        let skipScrollAnim = size <= 48 && ScrollGate.shared.isScrolling
         ZStack {
             if let previousImage, previousCoverArt != renderedCoverArt {
                 Image(nsImage: previousImage)
@@ -84,27 +87,43 @@ struct CoverArtView: View {
                     .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
             }
         }
-        .coverShadow(enabled: shadow, radius: shadowRadius, yOffset: shadowY)
+        .background {
+            if shadow && image != nil {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .inset(by: 0.75)
+                    .fill(AMColor.background)
+                    .shadow(color: .black.opacity(0.30), radius: shadowRadius, y: shadowY)
+                    .transition(.opacity)
+            }
+            if needsRefreshToken {
+                CoverRefreshObserver {
+                    loadFailed = false
+                    retryNonce &+= 1
+                }
+            }
+        }
         .accessibilityLabel("Cover".localized)
         .accessibilityAddTraits(.isImage)
-        .animation(.easeInOut(duration: 0.28), value: renderedCoverArt)
-        .onReceive(NotificationCenter.default.publisher(for: .foregroundRefreshRequested)) { _ in
-            guard image == nil || renderedCoverArt != coverArt || loadFailed else { return }
+        .animation(skipScrollAnim ? nil : .easeInOut(duration: 0.28), value: renderedCoverArt)
+        .task(id: CoverArtRequest(
+            art: coverArt,
+            bucket: CoverResolution.high.requestedSize(forDisplayPixels: Int(size * 2)) ?? Int(size * 2),
+            nonce: retryNonce
+        )) {
+            let targetBucket = CoverResolution.high.requestedSize(forDisplayPixels: Int(size * 2)) ?? Int(size * 2)
             loadFailed = false
-            retryNonce += 1
-        }
-        .task(id: CoverArtRequest(art: coverArt, nonce: retryNonce)) {
             guard let art = coverArt, !art.isEmpty else {
                 withAnimation(.easeInOut(duration: 0.16)) {
                     previousImage = nil
                     previousCoverArt = nil
                     image = nil
                     renderedCoverArt = nil
+                    renderedBucketSize = 0
                 }
                 loadFailed = false
                 return
             }
-            if image != nil, renderedCoverArt == art {
+            if image != nil, renderedCoverArt == art, renderedBucketSize >= targetBucket {
                 return
             }
             if let cached = CoverArtStore.shared.cachedImage(coverArt: art, size: Int(size * 2)) {
@@ -112,9 +131,16 @@ struct CoverArtView: View {
                     previousImage = image
                     previousCoverArt = renderedCoverArt
                 }
-                withAnimation(.easeInOut(duration: 0.28)) {
+                if size <= 48 && ScrollGate.shared.isScrolling {
                     image = cached
                     renderedCoverArt = art
+                    renderedBucketSize = targetBucket
+                } else {
+                    withAnimation(.easeInOut(duration: 0.28)) {
+                        image = cached
+                        renderedCoverArt = art
+                        renderedBucketSize = targetBucket
+                    }
                 }
                 loadFailed = false
                 await clearPreviousImageAfterTransition(for: art)
@@ -148,6 +174,7 @@ struct CoverArtView: View {
                     switch result {
                     case .graceExpired:
                         await MainActor.run {
+                            guard !Task.isCancelled, coverArt == art else { return }
                             withAnimation(.easeInOut(duration: 0.20)) {
                                 previousImage = nil
                                 previousCoverArt = nil
@@ -158,14 +185,22 @@ struct CoverArtView: View {
                     case .image(let box):
                         group.cancelAll()
                         await MainActor.run {
+                            guard !Task.isCancelled, coverArt == art else { return }
                             if let newImage = box.image {
                                 if image != nil, renderedCoverArt != art {
                                     previousImage = image
                                     previousCoverArt = renderedCoverArt
                                 }
-                                withAnimation(.easeInOut(duration: 0.28)) {
+                                if size <= 48 && ScrollGate.shared.isScrolling {
                                     image = newImage
                                     renderedCoverArt = art
+                                    renderedBucketSize = targetBucket
+                                } else {
+                                    withAnimation(.easeInOut(duration: 0.28)) {
+                                        image = newImage
+                                        renderedCoverArt = art
+                                        renderedBucketSize = targetBucket
+                                    }
                                 }
                                 loadFailed = false
                             } else {
@@ -174,6 +209,7 @@ struct CoverArtView: View {
                                     previousCoverArt = nil
                                     image = nil
                                     renderedCoverArt = nil
+                                    renderedBucketSize = 0
                                 }
                                 loadFailed = true
                             }
@@ -199,7 +235,20 @@ struct CoverArtView: View {
 
 struct CoverArtRequest: Equatable {
     var art: String?
+    var bucket: Int = 0
     var nonce: Int
+}
+
+struct CoverRefreshObserver: View {
+    let onRefresh: () -> Void
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .onChange(of: CoverArtStore.shared.refreshSignal.token) { _, _ in
+                onRefresh()
+            }
+    }
 }
 
 struct VisualEffectView: NSViewRepresentable {
@@ -219,16 +268,5 @@ struct VisualEffectView: NSViewRepresentable {
         nsView.material = material
         nsView.blendingMode = blendingMode
         nsView.state = state
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func coverShadow(enabled: Bool, radius: CGFloat, yOffset: CGFloat) -> some View {
-        if enabled {
-            self.shadow(color: .black.opacity(0.30), radius: radius, y: yOffset)
-        } else {
-            self
-        }
     }
 }

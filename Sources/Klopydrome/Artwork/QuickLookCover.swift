@@ -15,6 +15,9 @@ struct QuickLookCover: NSViewRepresentable {
         view.title = title
         view.size = size
         view.coverArt = coverArt
+        view.renderedCornerRadius = cornerRadius
+        view.renderedShadow = shadow
+        view.hasRenderedContent = true
         let hosting = NSHostingView(
             rootView: CoverArtView(coverArt: coverArt, size: size, cornerRadius: cornerRadius, shadow: shadow)
         )
@@ -31,14 +34,25 @@ struct QuickLookCover: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSQuickLookView, context: Context) {
-        if nsView.coverArt != coverArt, let panel = QLPreviewPanel.shared(), panel.isVisible {
-            panel.orderOut(nil)
-            nsView.closePreview()
+        let artChanged = nsView.coverArt != coverArt
+        if artChanged,
+           QLPreviewPanel.sharedPreviewPanelExists(),
+           let panel = QLPreviewPanel.shared(),
+           panel.dataSource === nsView || panel.delegate === nsView {
+            Self.detachPanel(panel, from: nsView)
         }
         nsView.title = title
+        let needsRootUpdate = !nsView.hasRenderedContent
+            || artChanged
+            || nsView.size != size
+            || nsView.renderedCornerRadius != cornerRadius
+            || nsView.renderedShadow != shadow
         nsView.size = size
         nsView.coverArt = coverArt
-        if let hosting = nsView.hostingView {
+        nsView.renderedCornerRadius = cornerRadius
+        nsView.renderedShadow = shadow
+        nsView.hasRenderedContent = true
+        if needsRootUpdate, let hosting = nsView.hostingView {
             hosting.rootView = CoverArtView(
                 coverArt: coverArt,
                 size: size,
@@ -49,7 +63,24 @@ struct QuickLookCover: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: NSQuickLookView, coordinator: ()) {
-        if let panel = QLPreviewPanel.shared(), panel.isVisible, panel.dataSource === nsView {
+        if QLPreviewPanel.sharedPreviewPanelExists(),
+           let panel = QLPreviewPanel.shared(),
+           panel.dataSource === nsView || panel.delegate === nsView {
+            detachPanel(panel, from: nsView)
+        } else {
+            nsView.closePreview()
+        }
+    }
+
+    private static func detachPanel(_ panel: QLPreviewPanel, from nsView: NSQuickLookView) {
+        if panel.dataSource === nsView {
+            panel.dataSource = nil
+        }
+        if panel.delegate === nsView {
+            panel.delegate = nil
+        }
+        panel.contentAspectRatio = .zero
+        if panel.isVisible {
             panel.orderOut(nil)
         }
         nsView.closePreview()
@@ -74,6 +105,9 @@ struct QuickLookCover: NSViewRepresentable {
             }
         }
         var hostingView: NSHostingView<CoverArtView>?
+        var renderedCornerRadius: CGFloat?
+        var renderedShadow: Bool = true
+        var hasRenderedContent = false
         private var previewItem: CoverPreviewItem?
         private var previewCoverArt: String?
         private var forceFired = false
@@ -131,7 +165,7 @@ struct QuickLookCover: NSViewRepresentable {
             openTask?.cancel()
 
             if let panel = QLPreviewPanel.shared(), panel.isVisible {
-                if previewCoverArt == coverArt {
+                if previewCoverArt == coverArt, previewItem != nil {
                     panel.close()
                     return
                 }
@@ -162,7 +196,12 @@ struct QuickLookCover: NSViewRepresentable {
                 guard let initialURL = await CoverArtStore.shared.quickLookFileURL(
                     coverArt: coverArt,
                     displayPixels: Int(self.size * 2)
-                ) else { return }
+                ) else {
+                    if self.previewCoverArt == coverArt, self.previewItem == nil {
+                        self.previewCoverArt = nil
+                    }
+                    return
+                }
                 guard !Task.isCancelled, self.coverArt == coverArt else { return }
 
                 let itemTitle = self.title ?? "Cover".localized
@@ -279,7 +318,7 @@ struct QuickLookCover: NSViewRepresentable {
     }
 }
 
-final class CoverPreviewItem: NSObject, QLPreviewItem {
+private final class CoverPreviewItem: NSObject, QLPreviewItem {
     let previewItemURL: URL?
     var previewItemTitle: String?
 

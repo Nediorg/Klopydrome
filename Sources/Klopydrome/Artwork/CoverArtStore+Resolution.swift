@@ -7,17 +7,20 @@ import os
 
 extension CoverArtStore {
     func resolveCover(coverArt: String, size: Int?) async -> FetchOutcome {
+        let snapshot = configurationSnapshot()
+        let cache = snapshot.cache
+        let client = snapshot.client
         let cacheKey = CacheManager.coverKey(coverArt: coverArt, size: size ?? 0)
         if let cache, let data = await cache.readData(for: .covers, key: cacheKey),
            let image = decodeImage(from: data, requestedSize: size) {
             coverLogger.debug("disk hit coverArt=\(coverArt, privacy: .private) size=\(size.map(String.init) ?? "orig", privacy: .private)")
             return .image(image)
         }
-        if let size, size > 0, let larger = await findLargerCachedCoverOnDisk(coverArt: coverArt, than: size) {
+        if let size, size > 0, let larger = await findLargerCachedCoverOnDisk(coverArt: coverArt, than: size, cache: cache) {
             return .image(larger)
         }
         guard let client, client.isCircuitOpen?() != true else {
-            if let fallback = await findAnyCachedCoverOnDisk(coverArt: coverArt, requestedSize: size) {
+            if let fallback = await findAnyCachedCoverOnDisk(coverArt: coverArt, requestedSize: size, cache: cache) {
                 return .image(fallback)
             }
             return .transient
@@ -27,7 +30,7 @@ extension CoverArtStore {
             return .dead
         }
         coverLogger.debug("fetch coverArt=\(coverArt, privacy: .private) url=\(url.absoluteString, privacy: .private)")
-        let outcome = await fetch(url: url, cacheKey: cacheKey, requestedSize: size)
+        let outcome = await fetch(url: url, cacheKey: cacheKey, requestedSize: size, client: client, cache: cache)
         if case .image = outcome, let cache, size == nil || (size ?? 0) >= 480 {
             let thumbKey = CacheManager.coverKey(coverArt: coverArt, size: 240)
             if thumbKey != cacheKey {
@@ -35,14 +38,14 @@ extension CoverArtStore {
             }
         }
         if case .transient = outcome,
-           let fallback = await findAnyCachedCoverOnDisk(coverArt: coverArt, requestedSize: size) {
+           let fallback = await findAnyCachedCoverOnDisk(coverArt: coverArt, requestedSize: size, cache: cache) {
             return .image(fallback)
         }
         return outcome
     }
 
-    func findAnyCachedCoverOnDisk(coverArt: String, requestedSize: Int?) async -> NSImage? {
-        guard let cache else { return nil }
+    func findAnyCachedCoverOnDisk(coverArt: String, requestedSize: Int?, cache: CacheManager? = nil) async -> NSImage? {
+        guard let cache = cache ?? self.cache else { return nil }
         let fallbackSizes = CoverResolution.diskFallbackSizes
         let candidates: [Int]
         if let requested = requestedSize, requested > 0 {
@@ -61,7 +64,7 @@ extension CoverArtStore {
         return image
     }
 
-    private func findLargerCachedCoverOnDisk(coverArt: String, than size: Int) async -> NSImage? {
+    private func findLargerCachedCoverOnDisk(coverArt: String, than size: Int, cache: CacheManager?) async -> NSImage? {
         guard let cache else { return nil }
         let keys = CoverResolution.candidateLargerSizes(than: size).map {
             CacheManager.coverKey(coverArt: coverArt, size: $0)
@@ -75,6 +78,9 @@ extension CoverArtStore {
     }
 
     func resolveArtist(artistURL: String, size: Int) async -> FetchOutcome {
+        let snapshot = configurationSnapshot()
+        let client = snapshot.client
+        let cache = snapshot.cache
         let resolved: URL?
         if let url = URL(string: artistURL), url.scheme != nil {
             resolved = url
@@ -91,16 +97,25 @@ extension CoverArtStore {
             return .image(image)
         }
         guard let client, client.isCircuitOpen?() != true else { return .transient }
-        return await fetch(url: resolved, cacheKey: cacheKey, requestedSize: size)
+        return await fetch(url: resolved, cacheKey: cacheKey, requestedSize: size, client: client, cache: cache)
     }
 
-    func fetch(url: URL, cacheKey: String?, requestedSize: Int?) async -> FetchOutcome {
+    func fetch(
+        url: URL,
+        cacheKey: String?,
+        requestedSize: Int?,
+        client: SubsonicClient? = nil,
+        cache: CacheManager? = nil
+    ) async -> FetchOutcome {
         guard !Task.isCancelled else { return .transient }
-        if client?.isCircuitOpen?() == true { return .transient }
+        let snapshot = configurationSnapshot()
+        let activeClient = client ?? snapshot.client
+        let activeCache = cache ?? snapshot.cache
+        if activeClient?.isCircuitOpen?() == true { return .transient }
         coverLogger.debug("gate acquire url=\(url.absoluteString, privacy: .private)")
         let outcome = await gate.execute { [weak self] () -> FetchOutcome in
             guard let self, !Task.isCancelled else { return .transient }
-            if self.client?.isCircuitOpen?() == true { return .transient }
+            if activeClient?.isCircuitOpen?() == true { return .transient }
             coverLogger.debug("gate acquired url=\(url.absoluteString, privacy: .private)")
             do {
                 let (data, response) = try await self.session.data(from: url)
@@ -108,7 +123,7 @@ extension CoverArtStore {
                 guard http?.statusCode == 200 else {
                     let code = http?.statusCode ?? -1
                     coverLogger.debug("fetch http \(code) url=\(url.absoluteString, privacy: .private)")
-                    self.reportCoverHTTPFailure(statusCode: code)
+                    self.reportCoverHTTPFailure(statusCode: code, client: activeClient)
                     return code == 404 ? .dead : .transient
                 }
                 guard let image = self.decodeImage(from: data, requestedSize: requestedSize) else {
@@ -116,7 +131,7 @@ extension CoverArtStore {
                         data,
                         contentType: http?.value(forHTTPHeaderField: "Content-Type")
                     ) {
-                        self.client?.onHealthEvent?(.failure(.serverError(502), message: nil))
+                        activeClient?.onHealthEvent?(.failure(.serverError(502), message: nil))
                         return .transient
                     }
                     coverLogger.debug(
@@ -124,8 +139,8 @@ extension CoverArtStore {
                     )
                     return .dead
                 }
-                if let cacheKey, let cache = self.cache {
-                    _ = try? await cache.write(data: data, to: .covers, key: cacheKey)
+                if let cacheKey, let activeCache {
+                    _ = try? await activeCache.write(data: data, to: .covers, key: cacheKey)
                 }
                 coverLogger.debug(
                     "fetch ok url=\(url.absoluteString, privacy: .private) bytes=\(data.count)"
@@ -133,14 +148,14 @@ extension CoverArtStore {
                 return .image(image)
             } catch {
                 coverLogger.error("fetch error url=\(url.absoluteString, privacy: .private) \(error.localizedDescription, privacy: .private)")
-                self.reportCoverTransportFailure(error)
+                self.reportCoverTransportFailure(error, client: activeClient)
                 return Self.classifyFetchError(error)
             }
         }
         return outcome ?? .transient
     }
 
-    private func reportCoverHTTPFailure(statusCode: Int) {
+    private func reportCoverHTTPFailure(statusCode: Int, client: SubsonicClient?) {
         let kind = TransportErrorClassifier.classifyHTTPStatus(statusCode)
         switch kind {
         case .serverError, .authFailure:
@@ -150,7 +165,7 @@ extension CoverArtStore {
         }
     }
 
-    private func reportCoverTransportFailure(_ error: Error) {
+    private func reportCoverTransportFailure(_ error: Error, client: SubsonicClient?) {
         let kind = TransportErrorClassifier.classify(error)
         switch kind {
         case .noNetwork, .serverUnreachable, .serverError, .authFailure:
