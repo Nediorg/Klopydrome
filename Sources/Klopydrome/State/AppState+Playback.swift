@@ -11,18 +11,19 @@ extension AppState {
     var usesMPVEngine: Bool { serverConfig.effectivePlaybackEngine == .mpv }
 
     func effectiveSuffix(for song: SubsonicSong) -> String {
-        if let format = serverConfig.format, !format.isEmpty {
+        if let format = serverConfig.format?.trimmingCharacters(in: .whitespacesAndNewlines), !format.isEmpty {
             if !usesMPVEngine && format.lowercased() == "opus" { return "mp3" }
             return format
         }
         if serverConfig.maxBitRate > 0 { return "mp3" }
         if !usesMPVEngine, PlaybackFormat.needsTranscode(song.suffix) { return "mp3" }
-        return (song.suffix ?? "mp3").lowercased()
+        let cleaned = song.suffix?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return cleaned.isEmpty ? "mp3" : cleaned
     }
 
-    func streamURL(for song: SubsonicSong) -> URL? {
+    func streamURL(for song: SubsonicSong, estimateContentLength: Bool? = nil) -> URL? {
         guard let client else { return nil }
-        let estimate = !usesMPVEngine
+        let estimate = estimateContentLength ?? !usesMPVEngine
         if let format = serverConfig.format, !format.isEmpty {
             let matchesSource = usesMPVEngine
                 && serverConfig.maxBitRate == 0
@@ -56,13 +57,14 @@ extension AppState {
         if serverConfig.effectiveDownloadTranscoded {
             return effectiveSuffix(for: song)
         }
-        return (song.suffix ?? "mp3").lowercased()
+        let cleaned = song.suffix?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return cleaned.isEmpty ? "mp3" : cleaned
     }
 
     func downloadStreamURL(for song: SubsonicSong) -> URL? {
         guard let client else { return nil }
         if serverConfig.effectiveDownloadTranscoded {
-            return streamURL(for: song)
+            return streamURL(for: song, estimateContentLength: false)
         }
         return client.downloadURL(songId: song.id, maxBitRate: 0, format: "raw")
             ?? client.streamURL(songId: song.id, maxBitRate: 0, estimateContentLength: false)
@@ -120,7 +122,11 @@ extension AppState {
             self?.handleTrackPromoted(song)
         }
         player.onStreamRecordFinished = { [weak self] completion in
-            Task { await self?.finishAutomaticPlaybackCache(completion) }
+            guard let self, let recording = self.consumeAutomaticPlaybackRecording(matching: completion.url) else {
+                try? FileManager.default.removeItem(at: completion.url)
+                return
+            }
+            Task { await self.finishAutomaticPlaybackCache(recording: recording, completion: completion) }
         }
         player.onLocalFilePlaybackFailed = { [weak self] song in
             self?.handleLocalCacheFailure(for: song)
@@ -137,7 +143,7 @@ extension AppState {
         discordSnoozeSongID = nil
         let skipScrobble = player.skipNextSubmissionScrobble
         player.skipNextSubmissionScrobble = false
-        if !skipScrobble, scrobblingEnabled, let ended = player.currentSong {
+        if !skipScrobble, scrobblingEnabled, allowsNetworkRequests, let ended = player.currentSong {
             let id = ended.id
             let capturedClient = client
             Task { try? await capturedClient?.scrobble(id: id, submission: true) }
@@ -147,7 +153,7 @@ extension AppState {
 
     private func handleTrackCrossfaded(_ ended: SubsonicSong) {
         discordSnoozeSongID = nil
-        if scrobblingEnabled {
+        if scrobblingEnabled, allowsNetworkRequests {
             let id = ended.id
             let capturedClient = client
             Task { try? await capturedClient?.scrobble(id: id, submission: true) }
@@ -171,43 +177,34 @@ extension AppState {
         isOfflineSession ? songs.filter { isCached($0) } : songs
     }
 
+    var offlinePlayableAlbumIDs: Set<String> {
+        var ids = Set(downloadedSongs.compactMap { $0.albumId ?? $0.parent })
+        for (albumID, detail) in library.albumDetails where detail.song?.contains(where: { isCached($0) }) == true {
+            ids.insert(albumID)
+        }
+        return ids
+    }
+
+    func playableAlbums(_ albums: [SubsonicAlbum]) -> [SubsonicAlbum] {
+        guard isOfflineSession else { return albums }
+        let validIDs = offlinePlayableAlbumIDs
+        return albums.filter { validIDs.contains($0.id) }
+    }
+
     func jumpToQueueIndex(_ index: Int) {
         guard player.queue.indices.contains(index) else { return }
         guard isPlayable(player.queue[index]) else { return }
         player.jump(to: index)
     }
 
-    func playNext(_ song: SubsonicSong) {
-        playNext([song])
-    }
-
-    func playNext(_ songs: [SubsonicSong]) {
-        enqueue(songs, at: .next, startIfEmpty: true)
-    }
-
-    func playLater(_ song: SubsonicSong) {
-        playLater([song])
-    }
-
-    func playLater(_ songs: [SubsonicSong]) {
-        enqueue(songs, at: .later, startIfEmpty: true)
-    }
-
-    func clearQueue() {
-        player.setQueue([])
-    }
-
-    func removeFromQueue(at index: Int) {
-        player.remove(at: index)
-    }
-
-    func removeFromQueue(at indices: IndexSet) {
-        player.removeBatch(at: indices)
-    }
-
-    func insertIntoQueue(_ songs: [SubsonicSong], at index: Int) {
-        enqueue(songs, at: .index(index), startIfEmpty: false)
-    }
+    func playNext(_ song: SubsonicSong) { playNext([song]) }
+    func playNext(_ songs: [SubsonicSong]) { enqueue(songs, at: .next, startIfEmpty: true) }
+    func playLater(_ song: SubsonicSong) { playLater([song]) }
+    func playLater(_ songs: [SubsonicSong]) { enqueue(songs, at: .later, startIfEmpty: true) }
+    func clearQueue() { player.setQueue([]) }
+    func removeFromQueue(at index: Int) { player.remove(at: index) }
+    func removeFromQueue(at indices: IndexSet) { player.removeBatch(at: indices) }
+    func insertIntoQueue(_ songs: [SubsonicSong], at index: Int) { enqueue(songs, at: .index(index), startIfEmpty: false) }
 
     private func enqueue(_ songs: [SubsonicSong], at position: QueueInsertPosition, startIfEmpty: Bool) {
         guard !songs.isEmpty else { return }
@@ -243,6 +240,8 @@ extension AppState {
         at index: Int = 0,
         context: PlaybackContext? = nil
     ) {
+        pendingPlayRequestTask?.cancel()
+        pendingPlayRequestTask = nil
         guard !songs.isEmpty else { return }
         let playable = playableSongs(songs)
         guard !playable.isEmpty else { return }
@@ -277,6 +276,8 @@ extension AppState {
         _ songs: [SubsonicSong],
         context: PlaybackContext? = nil
     ) {
+        pendingPlayRequestTask?.cancel()
+        pendingPlayRequestTask = nil
         guard !songs.isEmpty else { return }
         let playable = playableSongs(songs)
         guard !playable.isEmpty else { return }
@@ -301,37 +302,46 @@ extension AppState {
     }
 
     func play(_ album: SubsonicAlbum) {
-        Task {
-            let songs = await albumSongs(album)
-            guard !songs.isEmpty else { return }
-            await MainActor.run { play(songs, at: 0, context: .album(album)) }
+        pendingPlayRequestTask?.cancel()
+        let epoch = activeSessionEpoch
+        pendingPlayRequestTask = Task { [weak self] in
+            guard let self else { return }
+            let songs = await self.albumSongs(album)
+            guard !Task.isCancelled, self.activeSessionEpoch == epoch, !songs.isEmpty else { return }
+            self.play(songs, at: 0, context: .album(album))
         }
     }
 
     func playShuffled(_ album: SubsonicAlbum) async {
+        let epoch = activeSessionEpoch
         let songs = await albumSongs(album)
-        guard !songs.isEmpty else { return }
+        guard activeSessionEpoch == epoch, !songs.isEmpty else { return }
         playShuffled(songs, context: .album(album))
     }
 
     func playNext(_ album: SubsonicAlbum) async {
+        let epoch = activeSessionEpoch
         let songs = await albumSongs(album)
-        guard !songs.isEmpty else { return }
+        guard activeSessionEpoch == epoch, !songs.isEmpty else { return }
         playNext(songs)
     }
 
     func playLater(_ album: SubsonicAlbum) async {
+        let epoch = activeSessionEpoch
         let songs = await albumSongs(album)
-        guard !songs.isEmpty else { return }
+        guard activeSessionEpoch == epoch, !songs.isEmpty else { return }
         playLater(songs)
     }
 
     func playStation(from song: SubsonicSong) {
-        guard let client else {
+        pendingPlayRequestTask?.cancel()
+        pendingPlayRequestTask = nil
+        guard allowsNetworkRequests, let client else {
             play([song])
             return
         }
-        Task {
+        let epoch = activeSessionEpoch
+        pendingPlayRequestTask = Task { [weak self] in
             var similar = (try? await client.getSimilarSongs2(id: song.id, count: 50)) ?? []
             if similar.isEmpty, let artistId = song.artistId, !artistId.isEmpty {
                 similar = (try? await client.getTopSongs(artist: song.artist, artistId: artistId, count: 50)) ?? []
@@ -339,11 +349,10 @@ extension AppState {
             if similar.isEmpty, let albumId = song.albumId {
                 similar = (try? await client.getAlbum(id: albumId))?.song ?? []
             }
+            guard !Task.isCancelled, let self, self.activeSessionEpoch == epoch else { return }
             var stationQueue = [song]
             stationQueue.append(contentsOf: similar.filter { $0.id != song.id })
-            await MainActor.run {
-                play(stationQueue, at: 0)
-            }
+            self.play(stationQueue, at: 0)
         }
     }
 
@@ -393,14 +402,19 @@ extension AppState {
         let isActivePlayback = player.hasLoadedItem || player.isLoading || player.isPlaying
         if isActivePlayback, let previousID = player.currentSong?.id {
             if previousID == entries[targetIndex].id {
+                player.shuffle = false
+                player.shuffleState.originalQueue = []
                 player.queue = entries
                 player.currentIndex = targetIndex
+                player.syncPreloadedNextWithQueue()
             }
             return
         }
+        player.shuffle = false
+        player.shuffleState.originalQueue = []
         player.queue = entries
         player.currentIndex = targetIndex
-        player.startCurrent(autoPlay: false)
+        player.startCurrent(autoPlay: false, recordHistory: false)
         if let positionMs, positionMs > 0 {
             player.seek(to: Double(positionMs) / 1000.0)
         }
@@ -420,12 +434,26 @@ extension AppState {
 
         if let client {
             saveQueueToServer()
-            if scrobblingEnabled {
+            if scrobblingEnabled, allowsNetworkRequests, player.isPlaying {
                 scrobbleTask = Task { try? await client.scrobble(id: song.id, submission: false) }
             }
         }
         setUpNextTrackPreloading()
         refreshDiscordRichPresence()
+    }
+
+    private func notifyTrackChangeIfNeeded(for song: SubsonicSong) {
+        guard serverConfig.effectiveTrackNotificationsEnabled, player.isPlaying else { return }
+        TrackNotificationCenter.shared.notifyTrackChange(song: song) { [weak self] in
+            await self?.notificationCoverData(for: song)
+        }
+    }
+
+    private func notificationCoverData(for song: SubsonicSong) async -> Data? {
+        if let existing = coverArtData(for: song) { return existing }
+        guard let coverArt = song.coverArt, !coverArt.isEmpty else { return nil }
+        _ = await CoverArtStore.shared.image(coverArt: coverArt, size: 240)
+        return coverArtData(for: song)
     }
 
     func scheduleBackgroundCacheIfNeeded(for song: SubsonicSong) {
@@ -438,12 +466,16 @@ extension AppState {
 
     func startCurrent(_ song: SubsonicSong) {
         prepareActiveTrackSession(for: song)
-        if startLocalOrBuffered(song) { return }
+        if startLocalOrBuffered(song) {
+            notifyTrackChangeIfNeeded(for: song)
+            return
+        }
         player.reportFailure("This track is not downloaded for offline listening.".localized)
     }
 
     func handleTrackPromoted(_ song: SubsonicSong) {
         prepareActiveTrackSession(for: song)
+        notifyTrackChangeIfNeeded(for: song)
         scheduleBackgroundCacheIfNeeded(for: song)
     }
 

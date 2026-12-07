@@ -1,103 +1,74 @@
+import AppKit
 import Foundation
 import NavidromeClient
 
 extension AppState {
-    func passwordForLoginPrefill(for profile: ServerProfile? = nil) -> String? {
-        if let target = profile ?? activeProfile, let pw = passwordForProfile(target) {
-            cachedKeychainPassword = pw
-            didReadKeychainPassword = true
-            return pw
-        }
-        if didReadKeychainPassword { return cachedKeychainPassword }
-        didReadKeychainPassword = true
-        if !serverConfig.username.isEmpty {
-            cachedKeychainPassword = KeychainStore.password(account: serverConfig.username)
-        }
-        return cachedKeychainPassword
-    }
+    enum PendingMutationsChoice { case apply, discard }
+    enum PendingMutationsContext { case previousSession, offlineDisabled }
 
-    var stagingDirectory: URL? {
-        guard let cache else { return nil }
-        let dir = cache.directory(for: .streams)
-            .deletingLastPathComponent()
-            .appendingPathComponent("staging", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
+    @MainActor
+    func confirmOfflineAction() -> Bool {
+        guard isOfflineSession else { return true }
+        guard !serverConfig.effectiveSuppressOfflineActionWarning else { return true }
 
-    func beginAutomaticPlaybackCache(for song: SubsonicSong, streamURL: URL? = nil) -> URL? {
-        cancelAutomaticPlaybackCache()
-        guard serverConfig.cacheEnabled, usesMPVEngine, !isCached(song),
-              cache != nil else { return nil }
-        if let streamURL,
-           URLComponents(url: streamURL, resolvingAgainstBaseURL: false)?
-               .queryItems?.contains(where: { $0.name == "timeOffset" }) == true {
-            return nil
-        }
-
-        guard let directory = stagingDirectory else { return nil }
-        let temporaryURL = directory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension(effectiveSuffix(for: song))
-        automaticPlaybackRecording = (song, temporaryURL)
-        return temporaryURL
-    }
-
-    func cancelAutomaticPlaybackCache() {
-        player.cancelStreamRecord()
-        automaticPlaybackRecording = nil
-    }
-
-    private func consumeAutomaticPlaybackRecording(matching url: URL) -> (song: SubsonicSong, temporaryURL: URL)? {
-        guard let recording = automaticPlaybackRecording,
-              recording.temporaryURL == url else {
-            return nil
-        }
-        automaticPlaybackRecording = nil
-        return recording
-    }
-
-    func finishAutomaticPlaybackCache(_ completion: MPVPlaybackEngine.StreamRecordCompletion) async {
-        let temporaryURL = completion.url
-        guard let recording = consumeAutomaticPlaybackRecording(matching: temporaryURL),
-              let cache else {
-            try? FileManager.default.removeItem(at: temporaryURL)
-            return
-        }
-        let metaDuration = Double(recording.song.duration ?? 0)
-        let expectedDuration = max(metaDuration, completion.streamDuration)
-        if expectedDuration > 0 {
-            let tolerance = player.silenceTrimMode == .off
-                ? max(4.0, expectedDuration * 0.05)
-                : max(12.0, expectedDuration * 0.15)
-            guard completion.reachedTime + tolerance >= expectedDuration else {
-                try? FileManager.default.removeItem(at: temporaryURL)
-                return
-            }
-        }
-        let minBytes = AppState.minimumExpectedCacheBytes(for: recording.song)
-        let isValid = await Task.detached(priority: .utility) {
-            guard let fileSize = (try? temporaryURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
-                  fileSize >= minBytes,
-                  AudioFileValidator.isValidAudioFile(at: temporaryURL) else {
-                try? FileManager.default.removeItem(at: temporaryURL)
-                return false
-            }
-            return true
-        }.value
-        guard isValid else { return }
-
-        let key = CacheManager.streamKey(
-            songId: recording.song.id,
-            suffix: effectiveSuffix(for: recording.song)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert.makeSuppressible(
+            message: "Server Offline".localized,
+            informativeText: "After reconnecting, some changes may not be applied. Continue anyway?".localized,
+            buttons: ["Continue".localized, "Cancel".localized],
+            style: .warning
         )
-        let meta = AudioTagMetadata(song: recording.song, coverArtData: coverArtData(for: recording.song))
-        try? await AudioMetadataWriter.inject(meta, into: temporaryURL)
-        do {
-            try await cache.moveFile(from: temporaryURL, to: .streams, key: key)
-            cachedStreamKeys.insert(cache.fileURL(for: .streams, key: key).lastPathComponent)
-        } catch {
-            try? FileManager.default.removeItem(at: temporaryURL)
+
+        let response = alert.runModal()
+        if alert.suppressionButton?.state == .on {
+            serverConfig.effectiveSuppressOfflineActionWarning = true
+            persist()
+        }
+        return response == .alertFirstButtonReturn
+    }
+
+    func pendingActionsSummary(for mutations: OfflineMutations) -> [String] {
+        var summary: [String] = []
+        if !mutations.playlists.isEmpty { summary.append("Playlist changes or additions".localized) }
+        if !mutations.stars.isEmpty { summary.append("Favorites".localized) }
+        if !mutations.ratings.isEmpty { summary.append("Track ratings".localized) }
+        return summary
+    }
+
+    @MainActor
+    func promptPendingMutationsConfirmation(
+        mutations: OfflineMutations,
+        context: PendingMutationsContext? = nil
+    ) -> PendingMutationsChoice {
+        NSApp.activate(ignoringOtherApps: true)
+        let actions = pendingActionsSummary(for: mutations)
+        let bulletList = actions.map { "• \($0)" }.joined(separator: "\n")
+        let effectiveContext = context ?? (isLaunching ? .previousSession : .offlineDisabled)
+        let intro: String
+        switch effectiveContext {
+        case .previousSession:
+            intro = "Local changes from the previous session were not synced:".localized
+        case .offlineDisabled:
+            intro = "Local changes accumulated while offline:".localized
+        }
+        let question = "Apply them to the server?".localized
+        let alert = NSAlert.makeSuppressible(
+            message: "Local Changes".localized,
+            informativeText: "\(intro)\n\n\(bulletList)\n\n\(question)",
+            buttons: ["Apply".localized, "Don't Apply".localized]
+        )
+
+        let response = alert.runModal()
+        if alert.suppressionButton?.state == .on {
+            serverConfig.effectiveSuppressOfflinePrompts = true
+            persist()
+        }
+
+        switch response {
+        case .alertFirstButtonReturn:
+            return .apply
+        default:
+            return .discard
         }
     }
 
@@ -106,23 +77,43 @@ extension AppState {
             return
         }
         let epoch = activeSessionEpoch
-        let repository: SwiftDataOfflineRepository?
-        if let onDisk = try? await SwiftDataOfflineRepository.makeDefaultAsync(serverHost: host) {
-            repository = onDisk
-        } else {
-            repository = try? await SwiftDataOfflineRepository.makeInMemoryAsync()
+        if let inflight = setupOfflineRepositoryTask,
+           inflight.host == host,
+           inflight.epoch == epoch {
+            await inflight.task.value
+            return
         }
-        guard epoch == activeSessionEpoch, let repository else { return }
-        self.offlineRepository = repository
-        self.currentOfflineHost = host
-        let expectedMutationURL = SwiftDataOfflineRepository.storeURL(forServer: host)
-            .deletingLastPathComponent()
-            .appendingPathComponent("offline_mutations.json")
-        if offlineMutationStore?.fileURL != expectedMutationURL {
-            self.offlineMutationStore = OfflineMutationStore(serverHost: host)
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.setupOfflineRepositoryTask?.host == host,
+                   self.setupOfflineRepositoryTask?.epoch == epoch {
+                    self.setupOfflineRepositoryTask = nil
+                }
+            }
+            let repository: SwiftDataOfflineRepository?
+            let isPersistent: Bool
+            if let onDisk = try? await SwiftDataOfflineRepository.makeDefaultAsync(serverHost: host) {
+                repository = onDisk
+                isPersistent = true
+            } else {
+                repository = try? await SwiftDataOfflineRepository.makeInMemoryAsync()
+                isPersistent = false
+            }
+            guard epoch == self.activeSessionEpoch, let repository else { return }
+            self.offlineRepository = repository
+            self.currentOfflineHost = isPersistent ? host : nil
+            let expectedMutationURL = SwiftDataOfflineRepository.storeURL(forServer: host)
+                .deletingLastPathComponent()
+                .appendingPathComponent("offline_mutations.json")
+            if self.offlineMutationStore?.fileURL != expectedMutationURL {
+                self.offlineMutationStore = OfflineMutationStore(serverHost: host)
+            }
+            let cacheRoot = CacheManager.root(forServer: host)
+            await OfflineMigration.migrateIfNeeded(cacheRoot: cacheRoot, repository: repository)
         }
-        let cacheRoot = CacheManager.root(forServer: host)
-        await OfflineMigration.migrateIfNeeded(cacheRoot: cacheRoot, repository: repository)
+        setupOfflineRepositoryTask = (host, epoch, task)
+        await task.value
     }
 
     func restoreOfflineCatalog() async {
@@ -152,11 +143,13 @@ extension AppState {
     }
 
     func restoreOfflineLibrary() async {
+        let epoch = activeSessionEpoch
         await restoreOfflineCatalog()
-        guard let offlineRepository else { return }
+        guard activeSessionEpoch == epoch, let offlineRepository else { return }
         let songs = downloadedSongs
         let downloadedAlbumIDs = Set(songs.compactMap { $0.albumId ?? $0.parent })
         let savedAlbums = (try? await offlineRepository.fetchAlbums()) ?? []
+        guard activeSessionEpoch == epoch else { return }
         let matchingSavedAlbums = savedAlbums.filter { downloadedAlbumIDs.contains($0.id) }
         let fallbackAlbums = offlineAlbums(from: songs)
         let matchingIDs = Set(matchingSavedAlbums.map(\.id))
@@ -169,6 +162,7 @@ extension AppState {
         let playlists = (try? await offlineRepository.fetchPlaylists(
             matchingDownloadedTrackIDs: downloadedTrackIDs
         )) ?? []
+        guard activeSessionEpoch == epoch else { return }
 
         library.songs = songs
         library.songsLoaded = true
@@ -178,7 +172,7 @@ extension AppState {
         library.recentAlbums = albums
         library.recentAlbumsLoaded = true
         library.recentAllLoaded = true
-        replaceFavorites(songs: songs.filter { $0.starred != nil || starOverrides[$0.id] == true })
+        replaceFavorites(songs: songs.filter { isStarred($0) })
         library.playlists = playlists
         library.playlistsLoaded = true
         library.artistIndexes = offlineArtistIndexes(from: songs)
@@ -250,30 +244,42 @@ extension AppState {
 
     func hydrateOfflineStoreIfNeeded(preserveExistingLibrary: Bool) async {
         guard !serverConfig.url.isEmpty else { return }
+        let epoch = activeSessionEpoch
         let storageKey = effectiveStorageKey
         let offlineCache = cache ?? CacheManager(rootURL: CacheManager.root(forServer: storageKey))
         if cache == nil {
             cache = offlineCache
+            attachCacheEvictionHook(to: offlineCache)
             resetCacheState()
         }
         if !cachedStreamKeysSeeded {
             await seedCachedStreamKeys()
+            guard activeSessionEpoch == epoch else { return }
         }
         await setupOfflineRepository(host: storageKey)
+        guard activeSessionEpoch == epoch else { return }
+        await restoreHydratedLibrary(preserveExistingLibrary: preserveExistingLibrary, epoch: epoch)
+        guard activeSessionEpoch == epoch else { return }
+        await applyCacheLimits()
+    }
+
+    private func restoreHydratedLibrary(preserveExistingLibrary: Bool, epoch: UUID) async {
         if preserveExistingLibrary {
             await restoreOfflineCatalog()
+            guard activeSessionEpoch == epoch else { return }
+            await restorePendingOfflineMutations()
+            return
+        }
+        await restoreLibraryFromDiskCache()
+        guard activeSessionEpoch == epoch else { return }
+        let hasCachedHome = !library.homeShelves.isEmpty || !library.albums.isEmpty
+        if hasCachedHome {
+            await restoreOfflineCatalog()
+            guard activeSessionEpoch == epoch else { return }
             await restorePendingOfflineMutations()
         } else {
-            await restoreLibraryFromDiskCache()
-            let hasCachedHome = !library.homeShelves.isEmpty || !library.albums.isEmpty
-            if hasCachedHome {
-                await restoreOfflineCatalog()
-                await restorePendingOfflineMutations()
-            } else {
-                await restoreOfflineLibrary()
-            }
+            await restoreOfflineLibrary()
         }
-        await applyCacheLimits()
     }
 
     func enterManualOfflineMode() async {
@@ -281,7 +287,8 @@ extension AppState {
             updateConnectionState(.unconfigured)
             return
         }
-        suspendSessionTasks(stopReconnect: true)
+        let epoch = advanceSessionEpoch()
+        suspendSessionTasks(stopReconnect: true, clearPlaylistStates: false)
         pauseDownloadWorkerForOffline()
 
         client = nil
@@ -291,11 +298,16 @@ extension AppState {
         let storageKey = effectiveStorageKey
         let offlineCache = CacheManager(rootURL: CacheManager.root(forServer: storageKey))
         cache = offlineCache
+        attachCacheEvictionHook(to: offlineCache)
         resetCacheState()
         await seedCachedStreamKeys()
+        guard activeSessionEpoch == epoch else { return }
         await setupOfflineRepository(host: storageKey)
+        guard activeSessionEpoch == epoch else { return }
         await restoreOfflineLibrary()
+        guard activeSessionEpoch == epoch else { return }
         await applyCacheLimits()
+        guard activeSessionEpoch == epoch else { return }
         configureCoverArt(client: nil, cache: offlineCache)
     }
 
@@ -358,38 +370,58 @@ extension AppState {
     }
 
     func artistCoverArtLookup() -> (byID: [String: String], byName: [String: String]) {
+        let key = ArtistCoverLookupKey(
+            downloadedCount: downloadedSongs.count,
+            firstDownloadedID: downloadedSongs.first?.id,
+            lastDownloadedID: downloadedSongs.last?.id,
+            albumsCount: library.albums.count,
+            firstAlbumID: library.albums.first?.id,
+            lastAlbumID: library.albums.last?.id
+        )
+        if let cached = cachedArtistCoverLookup, cached.key == key {
+            return (cached.byID, cached.byName)
+        }
         var byID: [String: String] = [:]
         var byName: [String: String] = [:]
-        for song in downloadedSongs {
+        populateArtistCovers(from: downloadedSongs, byID: &byID, byName: &byName)
+        populateArtistCovers(from: library.albums, byID: &byID, byName: &byName)
+        cachedArtistCoverLookup = (key, byID, byName)
+        return (byID, byName)
+    }
+
+    private func populateArtistCovers(
+        from songs: [SubsonicSong],
+        byID: inout [String: String],
+        byName: inout [String: String]
+    ) {
+        for song in songs {
             guard let cover = song.coverArt, !cover.isEmpty else { continue }
             if let id = song.artistId, byID[id] == nil { byID[id] = cover }
             if let id = song.albumArtistId, byID[id] == nil { byID[id] = cover }
             if let name = song.artist?.lowercased(), !name.isEmpty, byName[name] == nil { byName[name] = cover }
             if let name = song.albumArtist?.lowercased(), !name.isEmpty, byName[name] == nil { byName[name] = cover }
         }
-        for album in library.albums {
+    }
+
+    private func populateArtistCovers(
+        from albums: [SubsonicAlbum],
+        byID: inout [String: String],
+        byName: inout [String: String]
+    ) {
+        for album in albums {
             guard let cover = album.coverArt, !cover.isEmpty else { continue }
             if let id = album.artistId, byID[id] == nil { byID[id] = cover }
             if let name = album.artist?.lowercased(), !name.isEmpty, byName[name] == nil { byName[name] = cover }
         }
-        return (byID, byName)
     }
 
     func coverArtForArtist(_ artist: Artist) -> String? {
-        let artistID = artist.id
-        let artistName = artist.name
-        if let song = downloadedSongs.first(where: {
-            $0.artistId == artistID ||
-            $0.albumArtistId == artistID ||
-            ($0.artist?.localizedCaseInsensitiveCompare(artistName) == .orderedSame) ||
-            ($0.albumArtist?.localizedCaseInsensitiveCompare(artistName) == .orderedSame)
-        }), let cover = song.coverArt {
+        let lookup = artistCoverArtLookup()
+        if let cover = lookup.byID[artist.id] {
             return cover
         }
-        if let album = library.albums.first(where: {
-            $0.artistId == artistID ||
-            ($0.artist?.localizedCaseInsensitiveCompare(artistName) == .orderedSame)
-        }), let cover = album.coverArt {
+        let lowerName = artist.name.lowercased()
+        if !lowerName.isEmpty, let cover = lookup.byName[lowerName] {
             return cover
         }
         return nil

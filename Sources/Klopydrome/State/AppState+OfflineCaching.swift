@@ -62,32 +62,33 @@ extension AppState {
 
     func cacheAllStarredSongs() {
         guard let client else { return }
+        let epoch = activeSessionEpoch
         Task {
-            guard let result = try? await client.getStarred2() else { return }
-            await MainActor.run {
-                self.replaceFavorites(songs: result.songs)
-                guard !result.songs.isEmpty else { return }
-                self.cacheSongs(result.songs, title: "Favorite tracks".localized)
-            }
+            guard let result = try? await client.getStarred2(), activeSessionEpoch == epoch else { return }
+            replaceFavorites(songs: result.songs)
+            guard !result.songs.isEmpty else { return }
+            cacheSongs(result.songs, title: "Favorite tracks".localized)
         }
     }
 
     func cacheAllStarredAlbums() {
         guard let client else { return }
+        let epoch = activeSessionEpoch
         Task {
-            guard let result = try? await client.getStarred2() else { return }
-            self.replaceFavorites(albums: result.albums)
-            await self.enqueueAlbumsForCaching(result.albums)
+            guard let result = try? await client.getStarred2(), activeSessionEpoch == epoch else { return }
+            replaceFavorites(albums: result.albums)
+            await enqueueAlbumsForCaching(result.albums)
         }
     }
 
     func cacheAllStarredArtists() {
         guard let client else { return }
+        let epoch = activeSessionEpoch
         Task {
-            guard let result = try? await client.getStarred2() else { return }
-            self.library.favoritesArtists = result.artists
-            self.library.favoritesLoaded = true
-            await self.enqueueArtistsForCaching(result.artists)
+            guard let result = try? await client.getStarred2(), activeSessionEpoch == epoch else { return }
+            library.favoritesArtists = result.artists
+            library.favoritesLoaded = true
+            await enqueueArtistsForCaching(result.artists)
         }
     }
 
@@ -110,7 +111,8 @@ extension AppState {
               hasFavoritesCaching,
               let client, !isOfflineSession else { return }
 
-        guard let result = try? await client.getStarred2() else { return }
+        let epoch = activeSessionEpoch
+        guard let result = try? await client.getStarred2(), activeSessionEpoch == epoch else { return }
         library.favoritesArtists = result.artists
         library.favoritesAlbums = result.albums
         library.favoritesSongs = result.songs
@@ -122,8 +124,69 @@ extension AppState {
         if serverConfig.effectiveCacheStarredAlbums, !result.albums.isEmpty {
             await enqueueAlbumsForCaching(result.albums)
         }
+        guard activeSessionEpoch == epoch else { return }
         if serverConfig.effectiveCacheStarredArtists, !result.artists.isEmpty {
             await enqueueArtistsForCaching(result.artists)
+        }
+    }
+
+    func cacheAllPlaylists() {
+        guard let client, !followedPlaylistIDs.isEmpty else { return }
+        let targetIDs = followedPlaylistIDs
+        let epoch = activeSessionEpoch
+        Task {
+            guard let playlists = try? await client.getPlaylists(), activeSessionEpoch == epoch else { return }
+            let followed = playlists.filter { targetIDs.contains($0.id) }
+            await enqueuePlaylistsForCaching(followed)
+        }
+    }
+
+    func syncPlaylistsForOfflineCacheIfNeeded() async {
+        guard serverConfig.cacheEnabled,
+              serverConfig.effectiveCachePlaylists,
+              !followedPlaylistIDs.isEmpty,
+              let client, !isOfflineSession else { return }
+        let epoch = activeSessionEpoch
+        let playlists = library.playlists.isEmpty
+            ? ((try? await client.getPlaylists()) ?? [])
+            : library.playlists
+        guard activeSessionEpoch == epoch else { return }
+        let followed = playlists.filter { followedPlaylistIDs.contains($0.id) }
+        guard !followed.isEmpty else { return }
+        await enqueuePlaylistsForCaching(followed)
+    }
+
+    private func enqueuePlaylistsForCaching(_ playlists: [PlaylistSummary], maxConcurrency: Int = 4) async {
+        guard let client, !playlists.isEmpty else { return }
+        let epoch = activeSessionEpoch
+        var iterator = playlists.makeIterator()
+        await withTaskGroup(of: (PlaylistSummary, PlaylistDetail)?.self) { group in
+            for _ in 0..<maxConcurrency {
+                guard let playlist = iterator.next() else { break }
+                group.addTask {
+                    guard let detail = try? await client.getPlaylist(id: playlist.id) else { return nil }
+                    return (playlist, detail)
+                }
+            }
+            for await fetched in group {
+                if let (playlist, detail) = fetched, !Task.isCancelled, activeSessionEpoch == epoch {
+                    try? await offlineRepository?.savePlaylistDetail(detail)
+                    let songs = detail.entry ?? []
+                    if !songs.isEmpty, !isPlaylistDownloading(playlist.id) {
+                        startDownloadTask(
+                            kind: .playlist(playlist: playlist),
+                            coverArt: playlist.coverArt ?? songs.first?.coverArt,
+                            songs: songs
+                        )
+                    }
+                }
+                if !Task.isCancelled, activeSessionEpoch == epoch, let next = iterator.next() {
+                    group.addTask {
+                        guard let detail = try? await client.getPlaylist(id: next.id) else { return nil }
+                        return (next, detail)
+                    }
+                }
+            }
         }
     }
 

@@ -2,6 +2,35 @@ import Foundation
 import NavidromeClient
 
 extension AppState {
+    func cachedPlaylistDetail(for playlist: PlaylistSummary) -> PlaylistDetail? {
+        guard !playlist.isSmart else { return nil }
+        guard let detail = library.playlistDetails[playlist.id],
+              detail.changed == playlist.changed,
+              detail.songCount == playlist.songCount else {
+            return nil
+        }
+        let cachedSongs = detail.entry ?? []
+        let expectedCount = playlist.songCount ?? 0
+        guard expectedCount == 0 || !cachedSongs.isEmpty else {
+            return nil
+        }
+        return detail
+    }
+
+    func cachePlaylistDetail(_ detail: PlaylistDetail) {
+        library.playlistDetails[detail.id] = detail
+        library.recordPlaylistDetailAccess(detail.id)
+    }
+
+    func invalidatePlaylistDetail(for playlistID: String) {
+        cancelPlaylistLoad(for: playlistID)
+        library.playlistDetails[playlistID] = nil
+        let targetCache = cache
+        Task {
+            await targetCache?.removeFile(for: .metadata, key: "detail_playlist_\(playlistID)")
+        }
+    }
+
     func playlistLoadState(for playlist: PlaylistSummary) -> PlaylistLoadState? {
         playlistLoadStates[playlist.id]
     }
@@ -31,7 +60,13 @@ extension AppState {
         }
 
         guard let client else {
-            if playlistLoadStates[playlist.id] == nil {
+            if isConnecting {
+                var state = playlistLoadStates[playlist.id] ?? PlaylistLoadState(summary: playlist, existing: existing)
+                if state.songs.isEmpty {
+                    state.phase = .loading
+                    playlistLoadStates[playlist.id] = state
+                }
+            } else if playlistLoadStates[playlist.id] == nil {
                 playlistLoadStates[playlist.id] = PlaylistLoadState(summary: playlist, existing: existing)
             }
             return
@@ -56,6 +91,11 @@ extension AppState {
         let token = UUID()
         let epoch = activeSessionEpoch
         playlistLoadTokens[id] = token
+        if existing?.songs.isEmpty ?? true {
+            var state = existing ?? PlaylistLoadState(summary: playlist)
+            state.phase = .loading
+            playlistLoadStates[id] = state
+        }
         playlistLoadTasks[id] = Task { [weak self] in
             guard let self else { return }
             let cached = await self.offlinePlaylistDetail(for: id)
@@ -65,10 +105,12 @@ extension AppState {
                       !Task.isCancelled else { return }
                 if let cached {
                     self.installCompletedPlaylist(cached, for: playlist)
-                } else if self.playlistLoadStates[id] == nil {
-                    var state = PlaylistLoadState(summary: playlist, existing: existing)
-                    state.phase = .idle
-                    self.playlistLoadStates[id] = state
+                } else {
+                    var state = self.playlistLoadStates[id] ?? PlaylistLoadState(summary: playlist, existing: existing)
+                    if state.songs.isEmpty {
+                        state.phase = .idle
+                        self.playlistLoadStates[id] = state
+                    }
                 }
                 self.playlistLoadTasks[id] = nil
             }
@@ -113,11 +155,17 @@ extension AppState {
         playLater(songs)
     }
 
-    func cancelPlaylistLoads() {
-        for task in playlistLoadTasks.values { task.cancel() }
-        playlistLoadTasks = [:]
-        playlistLoadTokens = [:]
-        playlistLoadStates = [:]
+    func cancelPlaylistLoads(clearStates: Bool = true) {
+        if clearStates {
+            for task in playlistLoadTasks.values { task.cancel() }
+            playlistLoadTasks = [:]
+            playlistLoadTokens = [:]
+            playlistLoadStates = [:]
+            return
+        }
+        for id in Array(playlistLoadTasks.keys) {
+            cancelPlaylistLoad(for: id, clearState: false)
+        }
     }
 
     func cancelPlaylistLoad(for playlistID: String, clearState: Bool = true) {
@@ -126,10 +174,13 @@ extension AppState {
         playlistLoadTokens[playlistID] = nil
         if clearState {
             playlistLoadStates[playlistID] = nil
-        } else if var state = playlistLoadStates[playlistID],
-                  state.phase == .syncing || state.phase == .loading {
-            state.phase = .idle
-            playlistLoadStates[playlistID] = state
+        } else if var state = playlistLoadStates[playlistID] {
+            if state.phase == .loading && state.songs.isEmpty {
+                playlistLoadStates[playlistID] = nil
+            } else if state.phase == .syncing || state.phase == .loading {
+                state.phase = .idle
+                playlistLoadStates[playlistID] = state
+            }
         }
     }
 
@@ -145,18 +196,22 @@ extension AppState {
         guard let diskCached = await cachedPlaylistDetailFromDisk(for: id) else { return false }
         guard playlistLoadTokens[id] == token, !Task.isCancelled else { return false }
 
+        let cachedSongs = diskCached.entry ?? []
+        let expectedCount = playlist.songCount ?? 0
+        let hasExpectedSongs = expectedCount == 0 || !cachedSongs.isEmpty
         if !playlist.isSmart,
            diskCached.changed == playlist.changed,
-           diskCached.songCount == playlist.songCount {
+           diskCached.songCount == playlist.songCount,
+           hasExpectedSongs {
             installCompletedPlaylist(diskCached, for: playlist)
             cachePlaylistDetail(diskCached)
             return true
         }
 
         var state = playlistLoadStates[id] ?? PlaylistLoadState(summary: playlist)
-        if state.songs.isEmpty {
+        if state.songs.isEmpty, !cachedSongs.isEmpty {
             state.detail = diskCached
-            state.songs = diskCached.entry ?? []
+            state.songs = cachedSongs
             state.phase = .syncing
             playlistLoadStates[id] = state
             cachePlaylistDetail(diskCached)
@@ -171,25 +226,29 @@ extension AppState {
         forceReload: Bool = false
     ) async {
         let id = playlist.id
+        let epoch = activeSessionEpoch
         if !forceReload, await hydratePlaylistFromDiskCache(playlist: playlist, id: id, token: token) {
+            guard activeSessionEpoch == epoch, playlistLoadTokens[id] == token else { return }
             playlistLoadTasks[id] = nil
             playlistLoadTokens[id] = nil
             return
         }
 
         do {
-            try await streamPlaylistChunks(playlist, client: client, token: token)
+            try await streamPlaylistChunks(playlist, client: client, token: token, epoch: epoch)
         } catch {
-            guard playlistLoadTokens[id] == token, !Task.isCancelled else { return }
+            guard activeSessionEpoch == epoch, playlistLoadTokens[id] == token, !Task.isCancelled else { return }
             var state = playlistLoadStates[id] ?? PlaylistLoadState(summary: playlist)
             if state.songs.isEmpty, let offline = await offlinePlaylistDetail(for: id) {
+                guard activeSessionEpoch == epoch, playlistLoadTokens[id] == token, !Task.isCancelled else { return }
                 state.detail = offline
                 state.songs = offline.entry ?? []
             }
+            guard activeSessionEpoch == epoch, playlistLoadTokens[id] == token, !Task.isCancelled else { return }
             state.phase = state.songs.isEmpty ? .failed(error.localizedDescription) : .idle
             playlistLoadStates[id] = state
         }
-        guard playlistLoadTokens[id] == token else { return }
+        guard activeSessionEpoch == epoch, playlistLoadTokens[id] == token else { return }
         playlistLoadTasks[id] = nil
         playlistLoadTokens[id] = nil
     }
@@ -197,15 +256,18 @@ extension AppState {
     private func streamPlaylistChunks(
         _ playlist: PlaylistSummary,
         client: SubsonicClient,
-        token: UUID
+        token: UUID,
+        epoch: UUID
     ) async throws {
         let id = playlist.id
+        var didReceiveHeader = false
         var didReplaceStaleSongs = false
         for try await chunk in client.getPlaylistChunked(id: id) {
             guard playlistLoadTokens[id] == token, !Task.isCancelled else { return }
             var state = playlistLoadStates[id] ?? PlaylistLoadState(summary: playlist)
             switch chunk {
             case .header(let detail):
+                didReceiveHeader = true
                 state.detail = detail
             case .songs(let songs):
                 if !didReplaceStaleSongs {
@@ -218,6 +280,9 @@ extension AppState {
             playlistLoadStates[id] = state
         }
         guard playlistLoadTokens[id] == token, !Task.isCancelled else { return }
+        guard didReceiveHeader || didReplaceStaleSongs else {
+            throw URLError(.badServerResponse)
+        }
         var state = playlistLoadStates[id] ?? PlaylistLoadState(summary: playlist)
         let songs = didReplaceStaleSongs ? state.songs : []
         let detail = playlistDetail(from: state.detail, playlist: playlist, songs: songs)
@@ -234,6 +299,7 @@ extension AppState {
 
         cachePlaylistDetail(detail)
         await persistPlaylistDetailToDisk(detail)
+        guard activeSessionEpoch == epoch, playlistLoadTokens[id] == token, !Task.isCancelled else { return }
         let repo = offlineRepository
         Task.detached(priority: .utility) {
             try? await repo?.savePlaylistDetail(detail)

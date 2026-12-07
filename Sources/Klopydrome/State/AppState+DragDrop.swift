@@ -28,6 +28,8 @@ extension AppState {
                 }
             }
             return await resolveSongsWithFallback(byIDs: [songID])
+        case .playlistTracks(_, _, let songIDs):
+            return await resolveSongsWithFallback(byIDs: songIDs)
         }
     }
 

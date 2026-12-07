@@ -26,8 +26,10 @@ extension AppState {
 
     func checkServerScanStatus() async {
         guard let client, !isOfflineSession else { return }
+        let epoch = activeSessionEpoch
         do {
             let status = try await client.getScanStatus()
+            guard activeSessionEpoch == epoch else { return }
             let wasScanning = isServerScanning
             isServerScanning = status.scanning
             if status.scanning {
@@ -42,7 +44,8 @@ extension AppState {
     func triggerServerScan() async {
         guard let client, !isOfflineSession else { return }
         guard confirmServerScan() else { return }
-        if let status = try? await client.startScan() {
+        let epoch = activeSessionEpoch
+        if let status = try? await client.startScan(), activeSessionEpoch == epoch {
             isServerScanning = status.scanning
             startScanStatusPolling()
         }
@@ -57,13 +60,15 @@ extension AppState {
 
     func startScanStatusPolling() {
         guard scanStatusPollingTask == nil else { return }
+        let epoch = activeSessionEpoch
         scanStatusPollingTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
-                guard let self, !Task.isCancelled else { break }
+                guard let self, !Task.isCancelled, self.activeSessionEpoch == epoch else { break }
                 guard let client = self.client, !self.isOfflineSession else { break }
                 do {
                     let status = try await client.getScanStatus()
+                    guard self.activeSessionEpoch == epoch else { break }
                     self.isServerScanning = status.scanning
                     if !status.scanning {
                         self.scanStatusPollingTask = nil
@@ -71,7 +76,9 @@ extension AppState {
                         break
                     }
                 } catch {
-                    self.scanStatusPollingTask = nil
+                    if self.activeSessionEpoch == epoch {
+                        self.scanStatusPollingTask = nil
+                    }
                     break
                 }
             }

@@ -7,19 +7,31 @@ extension AppState {
         return target.isSmart || (target.isReadonly ?? false)
     }
 
-    func addToPlaylist(_ songs: [SubsonicSong], playlistID: String) async {
-        guard confirmOfflineAction(), !isPlaylistReadOnly(id: playlistID) else { return }
+    func addToPlaylist(
+        _ songs: [SubsonicSong],
+        playlistID: String,
+        skipOfflineConfirm: Bool = false
+    ) async {
+        guard skipOfflineConfirm || confirmOfflineAction(), !isPlaylistReadOnly(id: playlistID) else { return }
+        let epoch = activeSessionEpoch
         if let client, allowsNetworkRequests {
             do {
                 try await client.updatePlaylist(id: playlistID, addSongIds: songs.map(\.id))
+                guard activeSessionEpoch == epoch else { return }
                 recordRecentPlaylist(playlistID)
                 invalidatePlaylistDetail(for: playlistID)
                 await refreshPlaylists()
+                guard activeSessionEpoch == epoch else { return }
                 let isCurrent = nav.selectedPlaylist?.id == playlistID || nav.history.last?.playlistID == playlistID
-                if let updated = library.playlists.first(where: { $0.id == playlistID }), isCurrent {
-                    await reloadPlaylist(updated)
+                if let updated = library.playlists.first(where: { $0.id == playlistID }) {
+                    if isCurrent { await reloadPlaylist(updated) }
+                    guard activeSessionEpoch == epoch else { return }
+                    await cacheAddedPlaylistSongsIfNeeded(
+                        updated, songs: songs, client: client, isCurrent: isCurrent, epoch: epoch
+                    )
                 }
             } catch where isTransientTransportError(error) {
+                guard activeSessionEpoch == epoch else { return }
                 await applyOfflineAddToPlaylist(songs: songs, playlistID: playlistID)
             } catch {
                 return
@@ -27,6 +39,29 @@ extension AppState {
         } else {
             await applyOfflineAddToPlaylist(songs: songs, playlistID: playlistID)
         }
+    }
+
+    private func cacheAddedPlaylistSongsIfNeeded(
+        _ playlist: PlaylistSummary,
+        songs: [SubsonicSong],
+        client: SubsonicClient,
+        isCurrent: Bool,
+        epoch: UUID
+    ) async {
+        guard serverConfig.cacheEnabled,
+              serverConfig.effectiveCachePlaylists,
+              followedPlaylistIDs.contains(playlist.id),
+              !songs.isEmpty else { return }
+        if !isCurrent, let detail = try? await client.getPlaylist(id: playlist.id) {
+            guard activeSessionEpoch == epoch else { return }
+            try? await offlineRepository?.savePlaylistDetail(detail)
+        }
+        guard activeSessionEpoch == epoch else { return }
+        startDownloadTask(
+            kind: .playlist(playlist: playlist),
+            coverArt: playlist.coverArt ?? songs.first?.coverArt,
+            songs: songs
+        )
     }
 
     private func applyOfflineAddToPlaylist(songs: [SubsonicSong], playlistID: String) async {
@@ -66,58 +101,61 @@ extension AppState {
         songs: [SubsonicSong],
         comment: String? = nil,
         isPublic: Bool = false
-    ) async -> PlaylistDetail? {
+    ) async throws -> PlaylistDetail? {
         guard confirmOfflineAction() else { return nil }
+        let epoch = activeSessionEpoch
         if let client, allowsNetworkRequests {
             do {
                 let created = try await client.createPlaylist(name: name, songIds: songs.map(\.id))
+                guard activeSessionEpoch == epoch else { return created }
                 recordRecentPlaylist(created.id)
                 if (comment != nil && !comment!.isEmpty) || isPublic {
                     try? await client.updatePlaylist(id: created.id, comment: comment, isPublic: isPublic)
                 }
+                guard activeSessionEpoch == epoch else { return created }
                 await refreshPlaylists()
                 return created
             } catch where isTransientTransportError(error) {
-                await applyOfflineCreatePlaylist(name: name, songs: songs, comment: comment, isPublic: isPublic)
-                return nil
-            } catch {
-                return nil
+                guard activeSessionEpoch == epoch else { return nil }
+                return await applyOfflineCreatePlaylist(name: name, songs: songs, comment: comment, isPublic: isPublic)
             }
         }
-        await applyOfflineCreatePlaylist(name: name, songs: songs, comment: comment, isPublic: isPublic)
-        return nil
+        return await applyOfflineCreatePlaylist(name: name, songs: songs, comment: comment, isPublic: isPublic)
     }
 
+    @discardableResult
     private func applyOfflineCreatePlaylist(
         name: String,
         songs: [SubsonicSong],
         comment: String?,
         isPublic: Bool
-    ) async {
+    ) async -> PlaylistDetail {
         let tempID = "offline_\(UUID().uuidString)"
         queueOfflineCreatePlaylist(tempID: tempID, name: name, songIDs: songs.map(\.id), comment: comment, isPublic: isPublic)
+        let totalDuration = songs.reduce(0) { $0 + ($1.duration ?? 0) }
         let localSummary = PlaylistSummary(
             id: tempID,
             name: name,
             comment: comment,
             songCount: songs.count,
-            duration: songs.reduce(0) { $0 + ($1.duration ?? 0) },
+            duration: totalDuration,
             isPublic: isPublic
         )
         library.playlists.insert(localSummary, at: 0)
         recordRecentPlaylist(tempID)
+        let detail = PlaylistDetail(
+            id: tempID,
+            name: name,
+            comment: comment,
+            songCount: songs.count,
+            duration: totalDuration,
+            isPublic: isPublic,
+            entry: songs
+        )
         if let offlineRepository {
-            let detail = PlaylistDetail(
-                id: tempID,
-                name: name,
-                comment: comment,
-                songCount: songs.count,
-                duration: songs.reduce(0) { $0 + ($1.duration ?? 0) },
-                isPublic: isPublic,
-                entry: songs
-            )
             try? await offlineRepository.savePlaylistDetail(detail)
         }
+        return detail
     }
 
     func recordRecentPlaylist(_ id: String) {
@@ -144,33 +182,10 @@ extension AppState {
         await persistPlaylistsToDisk()
     }
 
-    func cachedPlaylistDetail(for playlist: PlaylistSummary) -> PlaylistDetail? {
-        guard !playlist.isSmart else { return nil }
-        guard let detail = library.playlistDetails[playlist.id],
-              detail.changed == playlist.changed,
-              detail.songCount == playlist.songCount else {
-            return nil
+    func removeSongsFromPlaylist(playlistID: String, at indices: [Int], skipOfflineConfirm: Bool = false) async {
+        guard skipOfflineConfirm || confirmOfflineAction(), !isPlaylistReadOnly(id: playlistID), !indices.isEmpty else {
+            return
         }
-        return detail
-    }
-
-    func cachePlaylistDetail(_ detail: PlaylistDetail) {
-        library.playlistDetails[detail.id] = detail
-        library.recordPlaylistDetailAccess(detail.id)
-    }
-
-    func invalidatePlaylistDetail(for playlistID: String) {
-        cancelPlaylistLoad(for: playlistID)
-        library.playlistDetails[playlistID] = nil
-        let targetCache = cache
-        Task {
-            await targetCache?.removeFile(for: .metadata, key: "detail_playlist_\(playlistID)")
-        }
-    }
-
-    func removeSongsFromPlaylist(playlistID: String, at indices: [Int]) async {
-        guard confirmOfflineAction(), !isPlaylistReadOnly(id: playlistID) else { return }
-        guard !indices.isEmpty else { return }
         guard let removedPairs = await applyOptimisticPlaylistRemoval(
             playlistID: playlistID,
             indices: indices
@@ -181,15 +196,20 @@ extension AppState {
             return
         }
 
+        let epoch = activeSessionEpoch
         do {
             try await client.updatePlaylist(id: playlistID, removeIndexes: indices)
+            guard activeSessionEpoch == epoch else { return }
             await refreshPlaylists()
+            guard activeSessionEpoch == epoch else { return }
             if let serverSummary = library.playlists.first(where: { $0.id == playlistID }) {
                 await applyServerPlaylistRemoval(playlistID: playlistID, serverSummary: serverSummary)
             }
         } catch where isTransientTransportError(error) {
+            guard activeSessionEpoch == epoch else { return }
             queueOfflineRemoveFromPlaylist(playlistID: playlistID, indices: indices)
         } catch {
+            guard activeSessionEpoch == epoch else { return }
             await rollbackPlaylistRemoval(playlistID: playlistID, removedPairs: removedPairs, error: error)
         }
     }
@@ -200,7 +220,7 @@ extension AppState {
     ) async -> [(index: Int, song: SubsonicSong)]? {
         guard var state = playlistLoadStates[playlistID] else { return nil }
 
-        let sortedIndices = indices.sorted(by: >).filter { state.songs.indices.contains($0) }
+        let sortedIndices = Set(indices).filter { state.songs.indices.contains($0) }.sorted(by: >)
         guard !sortedIndices.isEmpty else { return nil }
 
         var removedPairs: [(index: Int, song: SubsonicSong)] = []
@@ -317,29 +337,40 @@ extension AppState {
         await removeSongsFromPlaylist(playlistID: playlistID, at: [index])
     }
 
+    private func ensureLoadedPlaylistSongs(for playlist: PlaylistSummary) async -> [SubsonicSong] {
+        if let loaded = playlistLoadStates[playlist.id]?.songs, !loaded.isEmpty {
+            return loaded
+        }
+        _ = await playlistSongs(for: playlist)
+        return playlistLoadStates[playlist.id]?.songs ?? []
+    }
+
     func removeSong(
         _ song: SubsonicSong,
         from playlist: PlaylistSummary,
-        at specificIndex: Int? = nil
+        at specificIndex: Int? = nil,
+        skipOfflineConfirm: Bool = false
     ) async {
-        let playlistID = playlist.id
-        var state = playlistLoadStates[playlistID]
-        if state == nil || state?.songs.isEmpty == true {
-            _ = await playlistSongs(for: playlist)
-            state = playlistLoadStates[playlistID]
-        }
-        guard let songs = state?.songs, !songs.isEmpty else { return }
-
-        let targetIndex: Int
+        let songs = await ensureLoadedPlaylistSongs(for: playlist)
         if let specificIndex, songs.indices.contains(specificIndex), songs[specificIndex].id == song.id {
-            targetIndex = specificIndex
-        } else if let found = songs.firstIndex(where: { $0.id == song.id }) {
-            targetIndex = found
-        } else {
+            await removeSongsFromPlaylist(playlistID: playlist.id, at: [specificIndex], skipOfflineConfirm: skipOfflineConfirm)
             return
         }
+        await removeSongs([song], from: playlist, skipOfflineConfirm: skipOfflineConfirm)
+    }
 
-        await removeSongFromPlaylist(playlistID: playlistID, at: targetIndex)
+    func removeSongs(_ targets: [SubsonicSong], from playlist: PlaylistSummary, skipOfflineConfirm: Bool = false) async {
+        guard !targets.isEmpty else { return }
+        let songs = await ensureLoadedPlaylistSongs(for: playlist)
+        guard !songs.isEmpty else { return }
+        var remaining = Dictionary(targets.map { ($0.id, 1) }, uniquingKeysWith: +)
+        let indices = songs.enumerated().compactMap { idx, item -> Int? in
+            guard let needed = remaining[item.id], needed > 0 else { return nil }
+            remaining[item.id] = needed - 1
+            return idx
+        }
+        guard !indices.isEmpty else { return }
+        await removeSongsFromPlaylist(playlistID: playlist.id, at: indices, skipOfflineConfirm: skipOfflineConfirm)
     }
 
     func duplicatePlaylist(_ playlist: PlaylistSummary) async {
@@ -425,10 +456,13 @@ extension AppState {
         await refreshPlaylists()
     }
 
-    func previewSmartQuery(_ query: SmartQuery) async throws -> [SubsonicSong] {
-        guard let engine = smartPlaylistEngine else {
-            throw SmartPlaylistError.notConnected
+    func togglePlaylistVisibility(_ playlist: PlaylistSummary) async {
+        guard let client else { return }
+        try? await client.updatePlaylist(id: playlist.id, isPublic: !(playlist.isPublic ?? false))
+        invalidatePlaylistDetail(for: playlist.id)
+        await refreshPlaylists()
+        if let updated = library.playlists.first(where: { $0.id == playlist.id }) {
+            await reloadPlaylist(updated)
         }
-        return try await engine.preview(query)
     }
 }

@@ -375,3 +375,21 @@ final class DownloadAndOfflineCachingTests: XCTestCase {
         XCTAssertEqual(task.currentSongSubtitle, "Network Test")
     }
 }
+
+extension DownloadAndOfflineCachingTests {
+    func testPauseDownloadWorkerForOfflinePreservesWaitingTask() async throws {
+        let app = AppState()
+        app.serverConfig = .empty
+        let song = SubsonicSong(id: "pause-offline-\(UUID().uuidString)", title: "Offline Pause Track")
+
+        app.startDownloadTask(kind: .track(song: song), coverArt: nil, songs: [song])
+        XCTAssertEqual(app.activeDownloadTasks.count, 1)
+
+        app.pauseDownloadWorkerForOffline()
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(app.activeDownloadTasks.count, 1)
+        XCTAssertEqual(app.activeDownloadTasks.first?.state, .waitingForNetwork)
+        XCTAssertEqual(app.activeDownloadTasks.first?.songs.map(\.id), [song.id])
+    }
+}

@@ -52,4 +52,16 @@ final class FeaturedArtistsTests: XCTestCase {
         XCTAssertEqual(featured[1].trackCount, 1)
         XCTAssertEqual(featured[1].coverArt, "art-cover-2")
     }
+
+    func testArtistLookupPreservesLocalizedCaseInsensitiveMatching() {
+        let library = LibraryCache()
+        library.artistIndexes = [
+            ArtistIndex(name: "S", artist: [Artist(id: "artist-strasse", name: "Straße")])
+        ]
+        let song = SubsonicSong(id: "s1", title: "Track", artist: "STRASSE")
+
+        let parsed = SongCollaborators.parse(from: song, library: library)
+
+        XCTAssertEqual(parsed.map(\.id), ["artist-strasse"])
+    }
 }

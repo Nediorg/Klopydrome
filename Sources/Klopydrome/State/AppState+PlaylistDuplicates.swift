@@ -60,9 +60,13 @@ extension AppState {
     }
 
     @MainActor
-    func addSongsCheckingDuplicates(_ targets: [SubsonicSong], to playlist: PlaylistSummary) async {
+    func addSongsCheckingDuplicates(
+        _ targets: [SubsonicSong],
+        to playlist: PlaylistSummary,
+        skipOfflineConfirm: Bool = false
+    ) async {
         guard !targets.isEmpty else { return }
-        guard confirmOfflineAction() else { return }
+        guard skipOfflineConfirm || confirmOfflineAction() else { return }
 
         let existing = await playlistSongs(for: playlist)
         let resolution = PlaylistDuplicateResolver.resolve(
@@ -73,19 +77,19 @@ extension AppState {
 
         switch resolution {
         case .add(let songs):
-            await addToPlaylist(songs, playlistID: playlist.id)
+            await addToPlaylist(songs, playlistID: playlist.id, skipOfflineConfirm: true)
         case .nothingToAdd:
             break
         case .needsUserPrompt(let duplicates, let allTargets):
             let choice = promptPlaylistDuplicates(duplicates: duplicates, allTargets: allTargets, playlist: playlist)
             switch choice {
             case .addAll:
-                await addToPlaylist(allTargets, playlistID: playlist.id)
+                await addToPlaylist(allTargets, playlistID: playlist.id, skipOfflineConfirm: true)
             case .addUnique:
                 let existingIDs = Set(existing.map(\.id))
                 let unique = allTargets.filter { !existingIDs.contains($0.id) }
                 if !unique.isEmpty {
-                    await addToPlaylist(unique, playlistID: playlist.id)
+                    await addToPlaylist(unique, playlistID: playlist.id, skipOfflineConfirm: true)
                 }
             case .cancel:
                 break
@@ -182,29 +186,5 @@ extension AppState {
         } else {
             return .cancel
         }
-    }
-}
-
-extension NSAlert {
-    @MainActor
-    static func makeSuppressible(
-        message: String,
-        informativeText: String,
-        buttons: [String],
-        style: NSAlert.Style = .informational
-    ) -> NSAlert {
-        let alert = NSAlert()
-        alert.alertStyle = style
-        alert.messageText = message
-        alert.informativeText = informativeText
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Do not ask again".localized
-        for (index, title) in buttons.enumerated() {
-            let button = alert.addButton(withTitle: title)
-            if index == buttons.count - 1 {
-                button.keyEquivalent = "\u{1b}"
-            }
-        }
-        return alert
     }
 }

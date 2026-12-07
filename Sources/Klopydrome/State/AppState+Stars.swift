@@ -3,9 +3,13 @@ import NavidromeClient
 
 extension AppState {
     func toggleStar<T: Starable>(_ item: T, skipOfflineConfirm: Bool = false) {
+        setStarred(!isStarred(item), for: item, skipOfflineConfirm: skipOfflineConfirm)
+    }
+
+    func setStarred<T: Starable>(_ willStar: Bool, for item: T, skipOfflineConfirm: Bool = false) {
         if !skipOfflineConfirm, !confirmOfflineAction() { return }
-        let willStar = !isStarred(item)
-        withMutation(keyPath: \.starOverrides) { starOverrides[item.id] = willStar }
+        let key = OfflineMutations.starKey(id: item.id, kind: item.starKind)
+        withMutation(keyPath: \.starOverrides) { starOverrides[key] = willStar }
         if willStar {
             autoCacheStarredItemIfNeeded(item)
         }
@@ -18,7 +22,8 @@ extension AppState {
 
     func isStarred<T: Starable>(_ item: T) -> Bool {
         access(keyPath: \.starOverrides)
-        return starOverrides[item.id] ?? (item.starred?.isEmpty == false)
+        let key = OfflineMutations.starKey(id: item.id, kind: item.starKind)
+        return starOverrides[key] ?? starOverrides[item.id] ?? (item.starred?.isEmpty == false)
     }
 
     func effectiveRating(for song: SubsonicSong) -> Int {
@@ -61,18 +66,33 @@ extension AppState {
     }
 
     func toggleFollow(_ playlist: PlaylistSummary, skipOfflineConfirm: Bool = false) {
-        toggleFollow(id: playlist.id, skipOfflineConfirm: skipOfflineConfirm)
+        toggleFollow(id: playlist.id, summary: playlist, skipOfflineConfirm: skipOfflineConfirm)
     }
 
     func toggleFollow(_ playlist: PlaylistDetail, skipOfflineConfirm: Bool = false) {
-        toggleFollow(id: playlist.id, skipOfflineConfirm: skipOfflineConfirm)
+        let summary = PlaylistSummary(
+            id: playlist.id,
+            name: playlist.name,
+            comment: playlist.comment,
+            owner: playlist.owner,
+            coverArt: playlist.coverArt,
+            songCount: playlist.songCount,
+            duration: playlist.duration,
+            isPublic: playlist.isPublic
+        )
+        toggleFollow(id: playlist.id, summary: summary, skipOfflineConfirm: skipOfflineConfirm)
     }
 
-    func toggleFollow(id: String, skipOfflineConfirm: Bool = false) {
+    func toggleFollow(id: String, summary: PlaylistSummary? = nil, skipOfflineConfirm: Bool = false) {
         if !skipOfflineConfirm, !confirmOfflineAction() { return }
         let willFollow = !followedPlaylistIDs.contains(id)
         if willFollow {
             followedPlaylistIDs.insert(id)
+            if serverConfig.cacheEnabled, serverConfig.effectiveCachePlaylists,
+               !isOfflineSession,
+               let target = summary ?? library.playlists.first(where: { $0.id == id }) {
+                cachePlaylist(target)
+            }
         } else {
             followedPlaylistIDs.remove(id)
         }
