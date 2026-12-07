@@ -46,6 +46,7 @@ struct AlbumContextMenuItems: View {
         Button("Share…".localized) {
             app.presentShare(ShareTarget(entityID: album.id, title: album.displayName, kind: .album))
         }
+        .disabled(app.isOfflineSession)
         if let onShowInfo {
             Button("Get Info…".localized) {
                 onShowInfo()

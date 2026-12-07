@@ -99,6 +99,43 @@ final class MemoryOptimizationTests: XCTestCase {
         XCTAssertFalse(app.library.songsLoaded)
     }
 
+    func testHandleMemoryPressurePreservesVisiblePlaylistLoadState() {
+        let app = AppState()
+        let visible = PlaylistSummary(id: "pl-open", name: "Open Playlist")
+        let background = PlaylistSummary(id: "pl-bg", name: "Background Playlist")
+        app.nav.selectedPlaylist = visible
+        app.library.playlistDetails[visible.id] = PlaylistDetail(id: visible.id, name: visible.name)
+        app.library.playlistDetails[background.id] = PlaylistDetail(id: background.id, name: background.name)
+        app.playlistLoadStates[visible.id] = PlaylistLoadState(summary: visible)
+        app.playlistLoadStates[background.id] = PlaylistLoadState(summary: background)
+
+        app.handleMemoryPressure()
+
+        XCTAssertNotNil(app.playlistLoadStates[visible.id])
+        XCTAssertNotNil(app.library.playlistDetails[visible.id])
+        XCTAssertNil(app.playlistLoadStates[background.id])
+        XCTAssertNil(app.library.playlistDetails[background.id])
+    }
+
+    func testHandleMemoryPressurePreservesSongsWhenViewingSongsOrOffline() {
+        let app = AppState()
+        app.nav.selected = .songs
+        app.library.songs = [SubsonicSong(id: "s1", title: "Song 1")]
+        app.library.songsLoaded = true
+
+        app.handleMemoryPressure()
+
+        XCTAssertEqual(app.library.songs.count, 1)
+        XCTAssertTrue(app.library.songsLoaded)
+
+        app.nav.selected = .home
+        app.isOfflineSession = true
+        app.handleMemoryPressure()
+
+        XCTAssertEqual(app.library.songs.count, 1)
+        XCTAssertTrue(app.library.songsLoaded)
+    }
+
     func testLazyAVPlayerInitialization() {
         let player = Player()
         XCTAssertNil(player.avPlayer)
@@ -210,5 +247,37 @@ final class MemoryOptimizationTests: XCTestCase {
         XCTAssertTrue(manager.state(for: "s-2") === keptState)
         XCTAssertTrue(manager.state(for: "s-3") === hoveredState)
         XCTAssertTrue(hoveredState.isHovered)
+    }
+
+    func testSongTableHeaderMenuFiltersEmptyIconColumns() {
+        let titleColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("title"))
+        titleColumn.title = "Title"
+        let cloudColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("cloud"))
+        cloudColumn.title = "\u{FFFC}"
+        let favoriteColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("favorite"))
+        favoriteColumn.title = " \u{FFFC} "
+
+        let menu = NSMenu()
+        let hideEmpty = NSMenuItem(title: "Hide “\u{FFFC}”", action: nil, keyEquivalent: "")
+        hideEmpty.representedObject = cloudColumn
+        let titleItem = NSMenuItem(title: "Title", action: nil, keyEquivalent: "")
+        titleItem.representedObject = titleColumn
+        let cloudItem = NSMenuItem(title: "\u{FFFC}", action: nil, keyEquivalent: "")
+        cloudItem.representedObject = cloudColumn
+        let favoriteItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        favoriteItem.representedObject = favoriteColumn
+        let showAll = NSMenuItem(title: "Show All", action: nil, keyEquivalent: "")
+
+        menu.addItem(hideEmpty)
+        menu.addItem(.separator())
+        menu.addItem(titleItem)
+        menu.addItem(cloudItem)
+        menu.addItem(favoriteItem)
+        menu.addItem(.separator())
+        menu.addItem(showAll)
+
+        SongTableHeaderView.filterEmptyColumnItems(in: menu)
+
+        XCTAssertEqual(menu.items.map { $0.isSeparatorItem ? "---" : $0.title }, ["Title", "---", "Show All"])
     }
 }

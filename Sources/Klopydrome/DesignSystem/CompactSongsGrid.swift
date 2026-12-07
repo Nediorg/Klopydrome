@@ -23,7 +23,6 @@ struct CompactSongsSection: View {
     var columnWidth: CGFloat = 280
     var subtitle: ((SubsonicSong) -> String?)?
 
-    @Environment(AppState.self) private var app
     @State private var expanded = false
     @State private var expandedLimit = 45
 
@@ -88,21 +87,17 @@ struct CompactSongsSection: View {
 
     private var collapsedCarousel: some View {
         let cols = carouselColumns
-        return ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: 16) {
-                ForEach(0..<cols.count, id: \.self) { colIndex in
-                    CompactSongColumn(
-                        items: cols[colIndex],
-                        allSongs: songs,
-                        subtitle: subtitle
-                    )
-                    .frame(width: columnWidth)
-                }
+        return HorizontalShelf(spacing: 16) {
+            ForEach(0..<cols.count, id: \.self) { colIndex in
+                CompactSongColumn(
+                    items: cols[colIndex],
+                    allSongs: songs,
+                    subtitle: subtitle
+                )
+                .frame(width: columnWidth)
+                .padding(.vertical, 4)
             }
-            .padding(.vertical, 4)
         }
-        .scrollClipDisabled()
-        .fixedSize(horizontal: false, vertical: true)
         .frame(minWidth: 0, idealWidth: LayoutMetrics.detailColumnMinWidth, maxWidth: .infinity)
     }
 
@@ -196,6 +191,7 @@ struct CompactSongColumn: View {
 
     var body: some View {
         let currentID = app.player.currentSong?.id
+        let listFingerprint = "\(allSongs.count)-\(allSongs.first?.id ?? "")-\(allSongs.last?.id ?? "")"
         LazyVStack(spacing: 0) {
             ForEach(0..<items.count, id: \.self) { offset in
                 let item = items[offset]
@@ -203,6 +199,9 @@ struct CompactSongColumn: View {
                     song: item.song,
                     subtitle: subtitle?(item.song),
                     isCurrent: currentID == item.song.id,
+                    isPlayable: app.isPlayable(item.song),
+                    globalIndex: item.globalIndex,
+                    listFingerprint: listFingerprint,
                     onPlay: {
                         app.play(allSongs, at: item.globalIndex)
                     }
@@ -221,10 +220,13 @@ struct CompactSongColumn: View {
     }
 }
 
-struct CompactSongRow: View {
+private struct CompactSongRow: View {
     let song: SubsonicSong
     var subtitle: String?
     let isCurrent: Bool
+    let isPlayable: Bool
+    let globalIndex: Int
+    let listFingerprint: String
     let onPlay: () -> Void
 
     @Environment(AppState.self) private var app
@@ -250,7 +252,7 @@ struct CompactSongRow: View {
                     Image(systemName: "speaker.wave.2.fill")
                         .font(.system(size: 13))
                         .foregroundStyle(.white)
-                } else if hovering {
+                } else if hovering && (isCurrent || isPlayable) {
                     Color.black.opacity(0.35)
                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
@@ -263,7 +265,7 @@ struct CompactSongRow: View {
             .onTapGesture {
                 if isCurrent {
                     app.player.togglePlayPause()
-                } else {
+                } else if isPlayable {
                     onPlay()
                 }
             }
@@ -331,16 +333,13 @@ struct CompactSongRow: View {
             label: { song.displayTitle },
             payload: { TrackDragPayload.song(song.id, exportInfo: app.exportInfo(for: song)) }
         )
-        .onTapGesture(count: 2) { onPlay() }
-        .onHover { inside in
-            let next = inside && !ScrollGate.shared.isScrolling
-            if hovering != next {
-                hovering = next
+        .onTapGesture(count: 2) {
+            if isPlayable {
+                onPlay()
             }
         }
-        .onDisappear {
-            hovering = false
-        }
+        .opacity(isPlayable ? 1.0 : 0.45)
+        .scrollGatedHover($hovering)
         .animation(.snappy(duration: 0.12), value: hovering)
         .contextMenu {
             SongActionItems(app: app, song: song, onPlay: onPlay)
@@ -360,5 +359,8 @@ extension CompactSongRow: Equatable {
             && lhs.song.isExplicit == rhs.song.isExplicit
             && lhs.subtitle == rhs.subtitle
             && lhs.isCurrent == rhs.isCurrent
+            && lhs.isPlayable == rhs.isPlayable
+            && lhs.globalIndex == rhs.globalIndex
+            && lhs.listFingerprint == rhs.listFingerprint
     }
 }

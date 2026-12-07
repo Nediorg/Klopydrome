@@ -1,48 +1,7 @@
-import AppKit
-import NavidromeClient
-import Observation
 import SwiftUI
 
-@MainActor
-@Observable
-final class MotionPreferenceMonitor {
-    static let shared = MotionPreferenceMonitor()
-
-    private(set) var motionEnabled: Bool
-
-    private init() {
-        motionEnabled = Motion.enabled
-        NotificationCenter.default.addObserver(
-            forName: .NSProcessInfoPowerStateDidChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.refresh()
-            }
-        }
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.refresh()
-            }
-        }
-    }
-
-    private func refresh() {
-        let updated = Motion.enabled
-        if motionEnabled != updated {
-            motionEnabled = updated
-        }
-    }
-}
-
-struct Shimmer: ViewModifier {
+private struct Shimmer: ViewModifier {
     let enabled: Bool
-    @State private var phase: CGFloat = -1
 
     private var shouldAnimate: Bool {
         enabled && MotionPreferenceMonitor.shared.motionEnabled
@@ -52,55 +11,64 @@ struct Shimmer: ViewModifier {
         content
             .overlay {
                 if shouldAnimate {
-                    ShimmerBand(phase: phase)
+                    ShimmerBand()
                         .allowsHitTesting(false)
                 }
             }
             .clipped()
-            .onAppear {
-                updateAnimation(active: shouldAnimate)
-            }
-            .onDisappear {
-                phase = -1
-            }
-            .onChange(of: shouldAnimate) { _, active in
-                updateAnimation(active: active)
-            }
-    }
-
-    private func updateAnimation(active: Bool) {
-        if active {
-            phase = -1
-            withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
-                phase = 1
-            }
-        } else {
-            withAnimation(.linear(duration: 0)) {
-                phase = -1
-            }
-        }
     }
 }
 
-struct ShimmerBand: View {
-    let phase: CGFloat
+private struct ShimmerBand: View {
+    private static let cycleDuration: Double = 1.8
+    private static let sweepDuration: Double = 1.35
+    private static let cosAngle: CGFloat = 0.93969262
+    private static let sinAngle: CGFloat = 0.34202014
+
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        GeometryReader { geo in
-            LinearGradient(
-                stops: [
-                    .init(color: .white.opacity(0), location: 0),
-                    .init(color: .white.opacity(0.16), location: 0.35),
-                    .init(color: .white.opacity(0.16), location: 0.65),
-                    .init(color: .white.opacity(0), location: 1)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .rotationEffect(.degrees(18))
-            .scaleEffect(x: 0.85, y: 1.6)
-            .offset(x: phase * geo.size.width * 2.2)
+        let peakOpacity = colorScheme == .dark ? 0.12 : 0.50
+        let gradient = Self.shimmerGradient(peakOpacity: peakOpacity)
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
+            let elapsed = context.date.timeIntervalSinceReferenceDate
+                .truncatingRemainder(dividingBy: Self.cycleDuration)
+            Canvas { graphics, size in
+                guard size.width > 0, size.height > 0, elapsed < Self.sweepDuration else { return }
+                let raw = elapsed / Self.sweepDuration
+                let smooth = raw * raw * (3 - 2 * raw)
+                let progress = CGFloat(0.35 * raw + 0.65 * smooth)
+                let bandWidth = min(max(size.width * 0.45, 120), 280)
+                let halfBand = bandWidth * 0.5
+                let maxProjection = size.width * Self.cosAngle + size.height * Self.sinAngle
+                let center = -halfBand + progress * (maxProjection + bandWidth)
+                let start = CGPoint(
+                    x: (center - halfBand) * Self.cosAngle,
+                    y: (center - halfBand) * Self.sinAngle
+                )
+                let end = CGPoint(
+                    x: (center + halfBand) * Self.cosAngle,
+                    y: (center + halfBand) * Self.sinAngle
+                )
+                graphics.fill(
+                    Path(CGRect(origin: .zero, size: size)),
+                    with: .linearGradient(gradient, startPoint: start, endPoint: end)
+                )
+            }
         }
         .allowsHitTesting(false)
+    }
+
+    private static func shimmerGradient(peakOpacity: Double) -> Gradient {
+        Gradient(stops: [
+            .init(color: .white.opacity(0), location: 0.00),
+            .init(color: .white.opacity(peakOpacity * 0.12), location: 0.22),
+            .init(color: .white.opacity(peakOpacity * 0.55), location: 0.38),
+            .init(color: .white.opacity(peakOpacity), location: 0.50),
+            .init(color: .white.opacity(peakOpacity * 0.55), location: 0.62),
+            .init(color: .white.opacity(peakOpacity * 0.12), location: 0.78),
+            .init(color: .white.opacity(0), location: 1.00)
+        ])
     }
 }
 

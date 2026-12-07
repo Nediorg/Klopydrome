@@ -2,14 +2,12 @@ import AppKit
 import Foundation
 import NavidromeClient
 
-// MARK: - AppKit On-Demand Context Menu
+struct SongMenuExtraAction {
+    let title: String
+    let systemImage: String?
+    let action: () -> Void
 
-public struct SongMenuExtraAction {
-    public let title: String
-    public let systemImage: String?
-    public let action: () -> Void
-
-    public init(title: String, systemImage: String? = nil, action: @escaping () -> Void) {
+    init(title: String, systemImage: String? = nil, action: @escaping () -> Void) {
         self.title = title
         self.systemImage = systemImage
         self.action = action
@@ -48,8 +46,6 @@ final class SongMenuActionItem: NSMenuItem, NSMenuItemValidation {
         fatalError("init(coder:) has not been implemented")
     }
 }
-
-// MARK: - Menu Builders
 
 @MainActor
 enum SongActionMenuBuilder {
@@ -101,7 +97,7 @@ enum SongActionMenuBuilder {
             for playlist in recents {
                 playlistMenu.addItem(SongMenuActionItem(title: playlist.displayName) {
                     guard ctx.app.confirmOfflineAction() else { return }
-                    Task { await ctx.app.addSongsCheckingDuplicates(ctx.targets, to: playlist) }
+                    Task { await ctx.app.addSongsCheckingDuplicates(ctx.targets, to: playlist, skipOfflineConfirm: true) }
                 })
             }
         }
@@ -116,7 +112,7 @@ enum SongActionMenuBuilder {
             for playlist in playlists {
                 playlistMenu.addItem(SongMenuActionItem(title: playlist.displayName) {
                     guard ctx.app.confirmOfflineAction() else { return }
-                    Task { await ctx.app.addSongsCheckingDuplicates(ctx.targets, to: playlist) }
+                    Task { await ctx.app.addSongsCheckingDuplicates(ctx.targets, to: playlist, skipOfflineConfirm: true) }
                 })
             }
         }
@@ -154,7 +150,7 @@ enum SongActionMenuBuilder {
         menu.addItem(SongMenuActionItem(
             title: "Save File As…".localized,
             systemImage: "square.and.arrow.down",
-            isEnabled: !ctx.app.isOfflineSession || ctx.primaryCached
+            isEnabled: !ctx.app.isOfflineSession || ctx.app.isCached(ctx.song)
         ) {
             ctx.app.downloadTrack(ctx.song)
         })
@@ -163,12 +159,12 @@ enum SongActionMenuBuilder {
     static func addRatingSubmenu(to menu: NSMenu, ctx: SongActionContext) {
         let rateMenu = NSMenu(title: "Rate".localized)
         rateMenu.autoenablesItems = false
-        let currentRating = ctx.app.effectiveRating(for: ctx.song)
+        let sharedRating = ctx.sharedRating
         for star in 1...5 {
             let item = SongMenuActionItem(title: "\(star) \(Pluralized.star(star))") {
                 ctx.rate(star)
             }
-            if star == currentRating {
+            if star == sharedRating {
                 item.state = .on
             }
             rateMenu.addItem(item)
@@ -234,7 +230,8 @@ enum SongActionMenuBuilder {
             ) {
                 ctx.app.openPlaylist(targetPlaylist)
             })
-        } else if case .smartPlaylist(let smart) = ctx.app.player.playbackContext {
+        } else if ctx.song.id == ctx.app.player.currentSong?.id,
+                  case .smartPlaylist(let smart) = ctx.app.player.playbackContext {
             menu.addItem(SongMenuActionItem(
                 title: "Go to Playlist".localized,
                 systemImage: "gearshape"
@@ -261,7 +258,8 @@ enum SongActionMenuBuilder {
 
         menu.addItem(SongMenuActionItem(
             title: "Share…".localized,
-            systemImage: "square.and.arrow.up"
+            systemImage: "square.and.arrow.up",
+            isEnabled: !ctx.app.isOfflineSession
         ) {
             ctx.app.presentShare(ShareTarget(entityID: ctx.song.id, title: ctx.song.displayTitle, kind: .song))
         })
@@ -297,17 +295,19 @@ func buildSongActionMenu(
     selection: [SubsonicSong] = [],
     playlist: PlaylistSummary? = nil,
     playlistIndex: Int? = nil,
+    playlistIndices: [Int] = [],
     onPlay: (() -> Void)? = nil,
     extraActions: [SongMenuExtraAction] = []
 ) -> NSMenu {
     let menu = NSMenu()
     menu.autoenablesItems = false
+    let resolvedIndices = playlistIndices.isEmpty ? (playlistIndex.map { [$0] } ?? []) : playlistIndices
     let ctx = SongActionContext(
         app: app,
         song: song,
         selection: selection,
         playlist: playlist,
-        playlistIndex: playlistIndex
+        playlistIndices: resolvedIndices
     )
 
     SongActionMenuBuilder.addExtraActions(to: menu, extraActions: extraActions)

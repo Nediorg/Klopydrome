@@ -1,8 +1,7 @@
 import SwiftUI
-import NavidromeClient
 
 struct MediaCard<Artwork: View, TrailingBadge: View>: View {
-    var width: CGFloat? = 165
+    var width: CGFloat = 165
     let title: String
     var subtitle: String?
     var line2: String?
@@ -13,7 +12,8 @@ struct MediaCard<Artwork: View, TrailingBadge: View>: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             VStack(alignment: .leading, spacing: 6) {
-                artworkContainer
+                artwork()
+                    .frame(width: width, height: width)
                 textBlock
             }
             .frame(width: width, alignment: .leading)
@@ -22,20 +22,6 @@ struct MediaCard<Artwork: View, TrailingBadge: View>: View {
             trailingBadge()
         }
         .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private var artworkContainer: some View {
-        if let width {
-            artwork()
-                .frame(width: width, height: width)
-        } else {
-            GeometryReader { geo in
-                artwork()
-                    .frame(width: geo.size.width, height: geo.size.width)
-            }
-            .aspectRatio(1, contentMode: .fit)
-        }
     }
 
     @ViewBuilder
@@ -84,25 +70,6 @@ struct MediaCard<Artwork: View, TrailingBadge: View>: View {
                 .foregroundStyle(AMColor.secondaryText)
                 .lineLimit(1)
         }
-    }
-}
-
-extension MediaCard where TrailingBadge == EmptyView {
-    init(
-        width: CGFloat? = 165,
-        title: String,
-        subtitle: String? = nil,
-        line2: String? = nil,
-        reservesTitleLines: Bool = true,
-        @ViewBuilder artwork: @escaping () -> Artwork
-    ) {
-        self.width = width
-        self.title = title
-        self.subtitle = subtitle
-        self.line2 = line2
-        self.reservesTitleLines = reservesTitleLines
-        self.artwork = artwork
-        self.trailingBadge = { EmptyView() }
     }
 }
 

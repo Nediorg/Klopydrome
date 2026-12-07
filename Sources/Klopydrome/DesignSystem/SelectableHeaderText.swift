@@ -100,7 +100,7 @@ private struct SelectableHeaderTextRepresentable: NSViewRepresentable {
     ) -> CGSize? {
         let inset = SelectableHeaderText.horizontalSafeZone * 2
         let contentBudget = proposal.width.map { max(0, $0 - inset) }
-        let content = SelectableHeaderText.measuredContentSize(
+        let content = nsView.cachedContentSize(
             text: text,
             font: font,
             lineLimit: lineLimit,
@@ -134,6 +134,38 @@ final class HeaderSelectableTextView: NSTextView {
     var usesStandardArrowCursor = false
     var preferredLineLimit: Int?
     private var outsideClickMonitor: Any?
+    private var cachedMeasurement: (
+        text: String,
+        fontName: String,
+        pointSize: CGFloat,
+        lineLimit: Int?,
+        proposedWidth: CGFloat?,
+        size: CGSize
+    )?
+
+    func cachedContentSize(
+        text: String,
+        font: NSFont,
+        lineLimit: Int?,
+        proposedWidth: CGFloat?
+    ) -> CGSize {
+        if let cached = cachedMeasurement,
+           cached.text == text,
+           cached.fontName == font.fontName,
+           cached.pointSize == font.pointSize,
+           cached.lineLimit == lineLimit,
+           cached.proposedWidth == proposedWidth {
+            return cached.size
+        }
+        let measured = SelectableHeaderText.measuredContentSize(
+            text: text,
+            font: font,
+            lineLimit: lineLimit,
+            proposedWidth: proposedWidth
+        )
+        cachedMeasurement = (text, font.fontName, font.pointSize, lineLimit, proposedWidth, measured)
+        return measured
+    }
 
     deinit {
         if let outsideClickMonitor {
@@ -143,7 +175,7 @@ final class HeaderSelectableTextView: NSTextView {
 
     override var intrinsicContentSize: NSSize {
         let activeFont = font ?? .preferredFont(forTextStyle: .body)
-        let content = SelectableHeaderText.measuredContentSize(
+        let content = cachedContentSize(
             text: string,
             font: activeFont,
             lineLimit: preferredLineLimit,

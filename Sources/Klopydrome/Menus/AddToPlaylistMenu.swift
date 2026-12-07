@@ -13,7 +13,7 @@ struct AddToPlaylistMenu: View {
     }
 
     private var playlists: [PlaylistSummary] {
-        resolvedApp.library.playlists.filter { !($0.isReadonly ?? false) && !$0.isSmart }
+        resolvedApp.library.playlists.filter { !$0.isSmart && resolvedApp.canEditPlaylist($0) }
     }
 
     private func resolvedSongs() async -> [SubsonicSong] {
@@ -27,7 +27,7 @@ struct AddToPlaylistMenu: View {
         let targets = await resolvedSongs()
         guard !targets.isEmpty else { return }
         guard resolvedApp.confirmOfflineAction() else { return }
-        await resolvedApp.addSongsCheckingDuplicates(targets, to: playlist)
+        await resolvedApp.addSongsCheckingDuplicates(targets, to: playlist, skipOfflineConfirm: true)
     }
 
     private func newPlaylist() async {

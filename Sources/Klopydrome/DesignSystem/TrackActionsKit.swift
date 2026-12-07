@@ -96,6 +96,7 @@ struct TrackFavoriteButton: View {
     let app: AppState
     var isHovered: Bool = false
     var size: CGFloat = 16
+    var onToggle: (() -> Void)?
 
     private var isStarred: Bool {
         app.isStarred(song)
@@ -104,7 +105,11 @@ struct TrackFavoriteButton: View {
     var body: some View {
         if isStarred || isHovered {
             Button {
-                app.toggleStar(song)
+                if let onToggle {
+                    onToggle()
+                } else {
+                    app.toggleStar(song)
+                }
             } label: {
                 Image(systemName: isStarred ? "star.fill" : "star")
                     .font(.system(size: size * 0.7))

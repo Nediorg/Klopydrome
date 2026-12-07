@@ -9,16 +9,18 @@ struct SongActionItems: View {
     let song: SubsonicSong
     var playlist: PlaylistSummary?
     var playlistIndex: Int?
+    var playlistIndices: [Int] = []
     var selection: [SubsonicSong] = []
     var onPlay: (() -> Void)?
 
     var body: some View {
+        let resolvedIndices = playlistIndices.isEmpty ? (playlistIndex.map { [$0] } ?? []) : playlistIndices
         let ctx = SongActionContext(
             app: app,
             song: song,
             selection: selection,
             playlist: playlist,
-            playlistIndex: playlistIndex
+            playlistIndices: resolvedIndices
         )
         if let onPlay {
             Button("Play".localized) { onPlay() }
@@ -45,10 +47,18 @@ struct SongActionItems: View {
                 .disabled(app.isOfflineSession && !ctx.primaryCached)
         }
         Button("Save File As…".localized) { app.downloadTrack(song) }
-            .disabled(app.isOfflineSession && !ctx.primaryCached)
+            .disabled(app.isOfflineSession && !app.isCached(song))
         Menu("Rate".localized) {
             ForEach(1...5, id: \.self) { star in
-                Button("\(star) \(Pluralized.star(star))") { ctx.rate(star) }
+                Button {
+                    ctx.rate(star)
+                } label: {
+                    if ctx.sharedRating == star {
+                        Label("\(star) \(Pluralized.star(star))", systemImage: "checkmark")
+                    } else {
+                        Text("\(star) \(Pluralized.star(star))")
+                    }
+                }
             }
         }
 
@@ -75,7 +85,8 @@ struct SongActionItems: View {
                 } label: {
                     Label("Go to Playlist".localized, systemImage: "music.note.list")
                 }
-            } else if case .smartPlaylist(let smart) = app.player.playbackContext {
+            } else if song.id == app.player.currentSong?.id,
+                      case .smartPlaylist(let smart) = app.player.playbackContext {
                 Button {
                     app.openSmartPlaylist(smart)
                 } label: {
@@ -98,6 +109,7 @@ struct SongActionItems: View {
         Button("Share…".localized) {
             app.presentShare(ShareTarget(entityID: song.id, title: song.displayTitle, kind: .song))
         }
+        .disabled(app.isOfflineSession)
     }
 }
 
@@ -124,53 +136,5 @@ private struct CollaboratorsMenuItem: View {
                 Label("Go to Artist".localized, systemImage: "music.mic")
             }
         }
-    }
-}
-
-enum SongCollaborators {
-    @MainActor
-    static func parse(from song: SubsonicSong, library: LibraryCache) -> [Artist] {
-        var resolved: [Artist] = []
-        var seen = Set<String>()
-
-        func appendArtist(_ artist: Artist) {
-            let key = artist.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !key.isEmpty, !seen.contains(key) else { return }
-            seen.insert(key)
-            resolved.append(artist)
-        }
-
-        if let artists = song.artists, !artists.isEmpty {
-            for artist in artists {
-                appendArtist(artist)
-            }
-        }
-
-        if let raw = song.artist, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            var text = raw
-            let delimiters = [" feat. ", " Feat. ", " ft. ", " Ft. ", " & ", ", ", " / ", " vs. ", " vs "]
-            for delim in delimiters {
-                text = text.replacingOccurrences(of: delim, with: "\u{1F}")
-            }
-            let names = text.components(separatedBy: "\u{1F}")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-
-            for name in names {
-                if let matched = library.findArtist(named: name) {
-                    appendArtist(matched)
-                } else if names.count == 1, let artistId = song.artistId {
-                    appendArtist(Artist(id: artistId, name: name))
-                } else {
-                    appendArtist(Artist(id: name, name: name))
-                }
-            }
-        }
-
-        if resolved.isEmpty, let artistId = song.artistId, let name = song.artist {
-            appendArtist(Artist(id: artistId, name: name))
-        }
-
-        return resolved
     }
 }

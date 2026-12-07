@@ -18,7 +18,6 @@ enum AMColor {
     static let secondaryText = Color(nsColor: secondaryNSColor)
     static let primaryText = adaptive(light: 0x1C1C1E, dark: 0xF5F5F7)
     static let surfaceTertiaryHover = adaptive(light: 0xD1D1D6, dark: 0x48484A)
-    static let playerBar = adaptive(light: 0xEFEFF1, dark: 0x161618)
 
     private static func adaptiveNSColor(
         light: UInt32,

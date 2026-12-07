@@ -49,7 +49,6 @@ final class RowHoverManager {
 
     func reset() {
         clearHover()
-        states.removeAll()
     }
 }
 
@@ -77,26 +76,37 @@ struct TableTweaks: NSViewRepresentable {
         context.coordinator.onPrefetch = onPrefetch
         context.coordinator.songIDAtRow = songIDAtRow
 
-        guard !context.coordinator.isAttached else { return }
+        guard !context.coordinator.isDismantled else { return }
 
-        let applyTweaks = {
-            var root: NSView? = view
+        let applyTweaks: (NSView, Coordinator) -> Bool = { targetView, coordinator in
+            guard !coordinator.isDismantled else { return true }
+            var root: NSView? = targetView
             while let currentRoot = root, Self.table(in: currentRoot) == nil { root = currentRoot.superview }
             guard let tableView = root.flatMap({ Self.table(in: $0) }) else { return false }
-            context.coordinator.attach(to: tableView)
+            if !coordinator.isAttached {
+                coordinator.attach(to: tableView)
+            }
+            coordinator.installHeaderMenuFilterIfNeeded(on: tableView)
             if tableView.style != .inset { tableView.style = .inset }
-            if tableView.rowHeight != rowHeight { tableView.rowHeight = rowHeight }
+            if tableView.rowHeight != coordinator.rowHeight { tableView.rowHeight = coordinator.rowHeight }
             return true
         }
 
-        if !applyTweaks() {
-            DispatchQueue.main.async {
-                _ = applyTweaks()
+        if context.coordinator.isAttached, let tableView = context.coordinator.attachedTableView {
+            context.coordinator.installHeaderMenuFilterIfNeeded(on: tableView)
+            return
+        }
+
+        if !applyTweaks(view, context.coordinator) {
+            DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
+                guard let view, let coordinator, !coordinator.isDismantled else { return }
+                _ = applyTweaks(view, coordinator)
             }
         }
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.isDismantled = true
         coordinator.detach()
     }
 
@@ -115,6 +125,8 @@ struct TableTweaks: NSViewRepresentable {
         var songIDAtRow: ((Int) -> SubsonicSong.ID?)?
         let hoverManager: RowHoverManager
         var isAttached: Bool { tableView != nil }
+        var attachedTableView: NSTableView? { tableView }
+        var isDismantled = false
 
         private weak var tableView: NSTableView?
         private weak var clipView: NSClipView?
@@ -165,6 +177,7 @@ struct TableTweaks: NSViewRepresentable {
         }
 
         func attach(to tableView: NSTableView) {
+            guard !isDismantled else { return }
             if let window = tableView.window {
                 window.acceptsMouseMovedEvents = true
             }
@@ -192,6 +205,17 @@ struct TableTweaks: NSViewRepresentable {
                     self?.handleClipViewBoundsDidChange()
                 }
             }
+        }
+
+        func installHeaderMenuFilterIfNeeded(on tableView: NSTableView) {
+            guard !isDismantled,
+                  let existing = tableView.headerView,
+                  !(existing is SongTableHeaderView) else { return }
+            let header = SongTableHeaderView(frame: existing.frame)
+            header.autoresizingMask = existing.autoresizingMask
+            header.translatesAutoresizingMaskIntoConstraints = existing.translatesAutoresizingMaskIntoConstraints
+            header.menu = existing.menu
+            tableView.headerView = header
         }
 
         func detach() {
@@ -265,8 +289,6 @@ struct TableTweaks: NSViewRepresentable {
         }
 
         private func handleScrollDidStart() {
-            isTableScrolling = true
-            scrollDebounceWorkItem?.cancel()
             hoverManager.clearHover()
         }
 
@@ -304,5 +326,50 @@ struct TableTweaks: NSViewRepresentable {
             }
             hoverManager.prune(keeping: visibleIDs)
         }
+    }
+}
+
+final class SongTableHeaderView: NSTableHeaderView {
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let menu = super.menu(for: event) else { return nil }
+        Self.filterEmptyColumnItems(in: menu)
+        return menu
+    }
+
+    static func filterEmptyColumnItems(in menu: NSMenu) {
+        for item in menu.items where isEmptyHeaderColumnItem(item) {
+            menu.removeItem(item)
+        }
+        while let first = menu.items.first, first.isSeparatorItem {
+            menu.removeItem(first)
+        }
+        while let last = menu.items.last, last.isSeparatorItem {
+            menu.removeItem(last)
+        }
+        var previousWasSeparator = false
+        for item in menu.items {
+            if item.isSeparatorItem {
+                if previousWasSeparator {
+                    menu.removeItem(item)
+                }
+                previousWasSeparator = true
+            } else {
+                previousWasSeparator = false
+            }
+        }
+    }
+
+    private static func isEmptyHeaderColumnItem(_ item: NSMenuItem) -> Bool {
+        guard !item.isSeparatorItem else { return false }
+        if let column = item.representedObject as? NSTableColumn,
+           strippedMenuText(column.title).isEmpty {
+            return true
+        }
+        return strippedMenuText(item.title).isEmpty
+    }
+
+    private static func strippedMenuText(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{FFFC}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

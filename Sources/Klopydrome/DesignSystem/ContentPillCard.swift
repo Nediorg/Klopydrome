@@ -1,7 +1,7 @@
 import SwiftUI
 import NavidromeClient
 
-struct ContentPillContainer<Content: View>: View {
+private struct ContentPillContainer<Content: View>: View {
     let action: () -> Void
     @ViewBuilder let content: () -> Content
     @State private var hovering = false
@@ -19,7 +19,7 @@ struct ContentPillContainer<Content: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .scrollGatedHover($hovering)
         .animation(.snappy(duration: 0.12), value: hovering)
     }
 }
@@ -131,17 +131,26 @@ struct AlbumPillCard: View {
 
 struct SongPillCard: View {
     let song: SubsonicSong
-    let isCurrent: Bool
+    var isCurrent: Bool?
     let onPlay: () -> Void
 
     @Environment(AppState.self) private var app
 
+    private var isCurrentSong: Bool {
+        isCurrent ?? (app.player.currentSong?.id == song.id)
+    }
+
     var body: some View {
-        ContentPillContainer(action: onPlay) {
+        let active = isCurrentSong
+        let playable = app.isPlayable(song)
+        let tapAction: () -> Void = {
+            if playable { onPlay() }
+        }
+        ContentPillContainer(action: tapAction) {
             HStack(spacing: 10) {
                 ZStack {
                     CoverArtView(coverArt: song.coverArt, size: 40, cornerRadius: 4)
-                    if isCurrent {
+                    if active {
                         Color.black.opacity(0.35)
                             .frame(width: 40, height: 40)
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
@@ -156,7 +165,7 @@ struct SongPillCard: View {
                     Text(song.displayTitle)
                         .font(AMFont.rowTitle)
                         .lineLimit(1)
-                        .foregroundStyle(isCurrent ? AMColor.accent : .primary)
+                        .foregroundStyle(active ? AMColor.accent : .primary)
                     Text(subtitleText)
                         .font(AMFont.rowSubtitle)
                         .foregroundStyle(AMColor.secondaryText)
@@ -165,11 +174,14 @@ struct SongPillCard: View {
 
                 Spacer(minLength: 0)
 
-                Image(systemName: isCurrent ? "speaker.wave.2.fill" : "play.fill")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(isCurrent ? AMColor.accent : Color.secondary)
+                if active || playable {
+                    Image(systemName: active ? "speaker.wave.2.fill" : "play.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(active ? AMColor.accent : Color.secondary)
+                }
             }
         }
+        .opacity(playable ? 1.0 : 0.45)
         .contextMenu {
             SongActionItems(app: app, song: song, onPlay: onPlay)
         }
@@ -181,5 +193,20 @@ struct SongPillCard: View {
             return "\(type) · \(artist)"
         }
         return type
+    }
+}
+
+struct ContentPillGrid<Content: View>: View {
+    var columnCount: Int = 4
+    var spacing: CGFloat = 8
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: columnCount),
+            spacing: spacing
+        ) {
+            content()
+        }
     }
 }

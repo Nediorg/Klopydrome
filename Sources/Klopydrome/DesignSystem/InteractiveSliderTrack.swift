@@ -100,6 +100,7 @@ final class InteractiveSliderTrackView: NSControl {
         var keepTracking = true
         while keepTracking {
             guard let nextEvent = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) else {
+                onDragEnded?(lastReportedProgress)
                 break
             }
             switch nextEvent.type {
@@ -137,5 +138,26 @@ final class InteractiveSliderTrackView: NSControl {
         }
         guard size.width > 0 else { return 0 }
         return min(max(point.x / size.width, 0), 1)
+    }
+}
+
+extension View {
+    func volumeSliderAccessibility(value: Binding<Float>) -> some View {
+        focusable()
+            .onKeyPress(.leftArrow) {
+                value.wrappedValue = max(0, value.wrappedValue - 0.05)
+                return .handled
+            }
+            .onKeyPress(.rightArrow) {
+                value.wrappedValue = min(1, value.wrappedValue + 0.05)
+                return .handled
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Volume".localized)
+            .accessibilityValue(Double(value.wrappedValue).formatted(.percent.precision(.fractionLength(0))))
+            .accessibilityAdjustableAction { direction in
+                let delta: Float = direction == .increment ? 0.05 : -0.05
+                value.wrappedValue = min(max(value.wrappedValue + delta, 0), 1)
+            }
     }
 }

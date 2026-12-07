@@ -13,9 +13,12 @@ struct SongRow: View {
     var extraActions: [SongMenuExtraAction] = []
     var onPlay: ((Int) -> Void)?
     var isSelected = false
+    var selectionVersion: Int = 0
     var resolveSelection: (() -> [SubsonicSong])?
+    var resolveSelectedPlaylistIndices: (() -> [Int])?
     var onSelect: (() -> Void)?
     var listVersion: Int = 0
+    var enableBuiltInDrag = true
 
     @Environment(AppState.self) private var app
     @State private var hovering = false
@@ -34,6 +37,14 @@ struct SongRow: View {
         return resolved.count > 1 ? resolved : [song]
     }
 
+    private func resolveActionPlaylistIndices() -> [Int] {
+        guard isSelected, let resolve = resolveSelectedPlaylistIndices else {
+            return playlistIndex.map { [$0] } ?? []
+        }
+        let resolved = resolve()
+        return resolved.isEmpty ? (playlistIndex.map { [$0] } ?? []) : resolved
+    }
+
     private func makeDragPayload() -> TrackDragPayload {
         let targets = resolveActionTargets()
         if targets.count == 1 {
@@ -48,12 +59,23 @@ struct SongRow: View {
             }
             return .song(song.id, exportInfo: info)
         }
+        if let playlist {
+            return TrackDragPayload(
+                kind: .playlistTracks(
+                    playlistID: playlist.id,
+                    indices: resolveActionPlaylistIndices(),
+                    songIDs: targets.map(\.id)
+                )
+            )
+        }
         return .songs(targets.map(\.id))
     }
 
     var body: some View {
         HStack(spacing: 6) {
-            TrackFavoriteButton(song: song, app: app, isHovered: hovering, size: 16)
+            TrackFavoriteButton(song: song, app: app, isHovered: hovering, size: 16) {
+                SongActionContext(app: app, song: song, selection: resolveActionTargets()).toggleStar()
+            }
 
             HStack(spacing: 10) {
                 leadingContent
@@ -88,6 +110,7 @@ struct SongRow: View {
                     song: song,
                     playlist: playlist,
                     playlistIndex: playlistIndex,
+                    playlistIndices: resolveActionPlaylistIndices(),
                     selection: resolveActionTargets(),
                     onPlay: onPlay.map { play in { play(index ?? 0) } }
                 )
@@ -95,7 +118,8 @@ struct SongRow: View {
         }
         .frame(height: showAlbum ? 46 : (showsArtist ? 40 : 32))
         .contentShape(Rectangle())
-        .trackDraggable(
+        .modifier(ConditionalTrackDraggable(
+            isEnabled: enableBuiltInDrag,
             label: {
                 let targets = resolveActionTargets()
                 return targets.count > 1
@@ -103,20 +127,12 @@ struct SongRow: View {
                     : song.displayTitle
             },
             payload: { makeDragPayload() }
-        )
+        ))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(song.displayTitle), \(song.artist ?? "")")
         .accessibilityValue(isCurrentPlaying ? "Now Playing".localized : "")
         .opacity(isPlayableLocally ? 1.0 : 0.45)
-        .onHover { inside in
-            let next = inside && !ScrollGate.shared.isScrolling
-            if hovering != next {
-                hovering = next
-            }
-        }
-        .onDisappear {
-            hovering = false
-        }
+        .scrollGatedHover($hovering)
         .animation(.snappy(duration: 0.12), value: isSelected)
     }
 
@@ -158,16 +174,16 @@ struct SongRow: View {
             if showAlbum {
                 ZStack {
                     CoverArtView(coverArt: song.coverArt, size: 36, cornerRadius: 4)
-                    if isCurrent && !hovering {
+                    if isCurrent {
                         Color.black.opacity(0.35)
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        Image(systemName: "speaker.wave.2.fill")
+                        Image(systemName: hovering ? (isCurrentPlaying ? "pause.fill" : "play.fill") : "speaker.wave.2.fill")
                             .font(.system(size: 13))
                             .foregroundStyle(.white)
                     } else if hovering && isPlayableLocally {
                         Color.black.opacity(0.35)
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        Image(systemName: isCurrentPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: "play.fill")
                             .font(.system(size: 13))
                             .foregroundStyle(.white)
                     }
@@ -230,6 +246,7 @@ struct SongRow: View {
                 song: song,
                 selection: [song],
                 resolveSelection: isSelected ? resolveSelection : nil,
+                resolvePlaylistIndices: isSelected ? resolveSelectedPlaylistIndices : nil,
                 foregroundStyle: .secondary,
                 app: app,
                 playlist: playlist,
@@ -256,40 +273,95 @@ extension SongRow: Equatable {
             && lhs.showsArtist == rhs.showsArtist
             && lhs.isCurrentOverride == rhs.isCurrentOverride
             && lhs.isSelected == rhs.isSelected
+            && lhs.selectionVersion == rhs.selectionVersion
             && lhs.playlist?.id == rhs.playlist?.id
             && lhs.playlistIndex == rhs.playlistIndex
             && lhs.listVersion == rhs.listVersion
+            && lhs.enableBuiltInDrag == rhs.enableBuiltInDrag
+    }
+}
+
+private struct ConditionalTrackDraggable: ViewModifier {
+    let isEnabled: Bool
+    let label: () -> String
+    let payload: () -> TrackDragPayload
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.trackDraggable(label: label, payload: payload)
+        } else {
+            content
+        }
     }
 }
 
 struct SongRowSelection {
-    var ids: Set<SubsonicSong.ID> = []
-    var anchor: SubsonicSong.ID?
+    var ids: Set<String> = []
+    var anchor: String?
+    private(set) var version: Int = 0
 
-    mutating func toggle(_ id: SubsonicSong.ID, allSongs: [SubsonicSong]) {
+    mutating func toggle(_ rowID: String, orderedRowIDs: [String]) {
         let flags = NSApp.currentEvent?.modifierFlags ?? []
-        if flags.contains(.command) {
-            if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
-            anchor = id
-        } else if flags.contains(.shift), let anchorId = anchor ?? ids.first,
-                  let anchorIdx = allSongs.firstIndex(where: { $0.id == anchorId }),
-                  let targetIdx = allSongs.firstIndex(where: { $0.id == id }) {
-            let range = min(anchorIdx, targetIdx)...max(anchorIdx, targetIdx)
-            ids = Set(allSongs[range].map(\.id))
-        } else {
-            ids = ids == [id] ? [] : [id]
-            anchor = ids.isEmpty ? nil : id
-        }
+        toggle(rowID, orderedRowIDs: orderedRowIDs, modifiers: flags)
     }
 
-    func isSelected(_ id: SubsonicSong.ID) -> Bool { ids.contains(id) }
+    mutating func toggle(
+        _ rowID: String,
+        orderedRowIDs: [String],
+        modifiers flags: NSEvent.ModifierFlags
+    ) {
+        if flags.contains(.shift),
+           let anchorID = anchor ?? ids.first,
+           let anchorIdx = orderedRowIDs.firstIndex(of: anchorID),
+           let targetIdx = orderedRowIDs.firstIndex(of: rowID) {
+            let range = min(anchorIdx, targetIdx)...max(anchorIdx, targetIdx)
+            if flags.contains(.command) {
+                ids.formUnion(orderedRowIDs[range])
+            } else {
+                ids = Set(orderedRowIDs[range])
+            }
+        } else if flags.contains(.command) {
+            if ids.contains(rowID) {
+                ids.remove(rowID)
+                if ids.isEmpty { anchor = nil }
+            } else {
+                ids.insert(rowID)
+                anchor = rowID
+            }
+        } else {
+            ids = ids == [rowID] ? [] : [rowID]
+            anchor = ids.isEmpty ? nil : rowID
+        }
+        version &+= 1
+    }
+
+    mutating func toggle(_ id: SubsonicSong.ID, allSongs: [SubsonicSong]) {
+        toggle(id, orderedRowIDs: allSongs.map(\.id))
+    }
+
+    func isSelected(_ rowID: String) -> Bool { ids.contains(rowID) }
 
     func selectedSongs(from allSongs: [SubsonicSong]) -> [SubsonicSong] {
         allSongs.filter { ids.contains($0.id) }
     }
 
+    func selectedItems<T: Identifiable>(from items: [T]) -> [T] where T.ID == String {
+        items.filter { ids.contains($0.id) }
+    }
+
+    mutating func prune(validRowIDs: Set<String>) {
+        let pruned = ids.intersection(validRowIDs)
+        let prunedAnchor = anchor.flatMap { validRowIDs.contains($0) ? $0 : nil }
+        guard pruned != ids || prunedAnchor != anchor else { return }
+        ids = pruned
+        anchor = prunedAnchor
+        version &+= 1
+    }
+
     mutating func clear() {
+        guard !ids.isEmpty || anchor != nil else { return }
         ids.removeAll()
         anchor = nil
+        version &+= 1
     }
 }

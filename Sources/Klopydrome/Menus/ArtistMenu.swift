@@ -13,5 +13,6 @@ struct ArtistContextMenuItems: View {
         Button("Share…".localized) {
             app.presentShare(ShareTarget(entityID: artist.id, title: artist.name, kind: .artist))
         }
+        .disabled(app.isOfflineSession)
     }
 }

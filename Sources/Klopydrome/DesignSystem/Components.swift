@@ -1,6 +1,7 @@
-import SwiftUI
-import NavidromeClient
 import AppKit
+import NavidromeClient
+import Observation
+import SwiftUI
 
 enum Motion {
     static let hover = Animation.snappy(duration: 0.12, extraBounce: 0)
@@ -15,24 +16,56 @@ enum Motion {
     }
 }
 
-struct HoverBrighten: ViewModifier {
+@MainActor
+@Observable
+final class MotionPreferenceMonitor {
+    static let shared = MotionPreferenceMonitor()
+
+    private(set) var motionEnabled: Bool
+
+    private init() {
+        motionEnabled = Motion.enabled
+        NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refresh()
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refresh()
+            }
+        }
+    }
+
+    private func refresh() {
+        let updated = Motion.enabled
+        if motionEnabled != updated {
+            motionEnabled = updated
+        }
+    }
+}
+
+private struct HoverBrighten: ViewModifier {
+    var amount: Double = 0.14
     @State private var hovering = false
 
     func body(content: Content) -> some View {
         content
-            .brightness(hovering ? 0.14 : 0)
+            .brightness(hovering ? amount : 0)
             .animation(Motion.spring(Motion.hover), value: hovering)
             .onHover { hovering = $0 }
     }
 }
 
-extension View {
-    func hoverBrighten() -> some View {
-        modifier(HoverBrighten())
-    }
-}
-
-struct HoverFill: ViewModifier {
+private struct HoverFill: ViewModifier {
     var fill: Color = Color.primary.opacity(0.1)
     var cornerRadius: CGFloat = 6
     @State private var hovering = false
@@ -50,12 +83,27 @@ struct HoverFill: ViewModifier {
 }
 
 extension View {
+    func hoverBrighten(amount: Double = 0.14) -> some View {
+        modifier(HoverBrighten(amount: amount))
+    }
+
+    func scrollGatedHover(_ isHovered: Binding<Bool>, enabled: Bool = true) -> some View {
+        onHover { inside in
+            guard enabled else { return }
+            let next = inside && !ScrollGate.shared.isScrolling
+            if isHovered.wrappedValue != next {
+                isHovered.wrappedValue = next
+            }
+        }
+        .onDisappear {
+            isHovered.wrappedValue = false
+        }
+    }
+
     func hoverFill(fill: Color = Color.primary.opacity(0.1), cornerRadius: CGFloat = 6) -> some View {
         modifier(HoverFill(fill: fill, cornerRadius: cornerRadius))
     }
-}
 
-extension View {
     func emptyStatePinnedToTop(topPadding: CGFloat = 48) -> some View {
         self
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -63,78 +111,18 @@ extension View {
     }
 }
 
-struct PlaybackSlider: View {
-    @Environment(AppState.self) private var app
-
-    var trackOpacity: Double = 0.15
-    var progressColor: Color = AMColor.accent
-    var progressOpacity: Double = 1
-
-    @State private var dragProgress: CGFloat?
-
-    private let trackHeight: CGFloat = 6
-
-    private var duration: Double { app.player.trackDuration }
-
-    private var trackProgress: CGFloat {
-        if let dragProgress { return dragProgress }
-        guard app.player.trackDuration > 0 else { return 0 }
-        return CGFloat(min(max(app.player.currentTime / app.player.trackDuration, 0), 1))
-    }
+struct HorizontalShelf<Content: View>: View {
+    var spacing: CGFloat = 16
+    @ViewBuilder var content: () -> Content
 
     var body: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width
-            ZStack(alignment: .bottomLeading) {
-                Capsule()
-                    .fill(.white.opacity(trackOpacity))
-                    .frame(height: trackHeight)
-                Capsule()
-                    .fill(progressColor.opacity(progressOpacity))
-                    .frame(width: max(width * trackProgress, trackHeight), height: trackHeight)
-            }
-            .frame(width: width, height: trackHeight)
-            .clipped()
-            .frame(height: 18, alignment: .bottom)
-            .contentShape(Rectangle())
-            .gesture(drag(width: width))
-            .focusable()
-            .onKeyPress(.leftArrow) {
-                guard app.player.trackDuration > 0 else { return .ignored }
-                app.player.seek(to: max(app.player.currentTime - 10, 0))
-                return .handled
-            }
-            .onKeyPress(.rightArrow) {
-                guard app.player.trackDuration > 0 else { return .ignored }
-                app.player.seek(to: min(app.player.currentTime + 10, app.player.trackDuration))
-                return .handled
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Playback position".localized)
-            .accessibilityValue(app.player.formattedCurrentTime())
-            .accessibilityAdjustableAction { direction in
-                let step = direction == .increment ? 10.0 : -10.0
-                guard app.player.trackDuration > 0 else { return }
-                app.player.seek(to: min(max(app.player.currentTime + step, 0), app.player.trackDuration))
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: spacing) {
+                content()
             }
         }
-        .frame(height: 18)
-    }
-
-    private func drag(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                guard app.player.trackDuration > 0, width > 0 else { return }
-                let ratio = min(max(value.location.x / width, 0), 1)
-                dragProgress = ratio
-                app.player.beginScrub()
-                app.player.scrub(to: ratio * duration)
-            }
-            .onEnded { _ in
-                guard let dragProgress, app.player.trackDuration > 0 else { return }
-                app.player.endScrub(at: dragProgress * duration)
-                self.dragProgress = nil
-            }
+        .scrollClipDisabled()
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -143,6 +131,7 @@ struct RatingStars: View {
     let app: AppState
     var size: CGFloat = 14
     var spacing: CGFloat = 3
+    var onRate: ((Int) -> Void)?
 
     @State private var hoveredStar: Int?
     @State private var trackWidth: CGFloat = 0
@@ -156,8 +145,12 @@ struct RatingStars: View {
         let content = HStack(spacing: 0) {
             ForEach(1...5, id: \.self) { star in
                 Button {
-                    let target = star == rating ? 0 : star
-                    app.setRating(target, for: song)
+                    if let onRate {
+                        onRate(star)
+                    } else {
+                        let target = star == rating ? 0 : star
+                        app.setRating(target, for: song)
+                    }
                 } label: {
                     Image(systemName: star <= displayRating ? "star.fill" : "star")
                         .font(.system(size: size))
@@ -201,6 +194,7 @@ struct SongEllipsisMenu: View {
     let song: SubsonicSong
     var selection: [SubsonicSong] = []
     var resolveSelection: (() -> [SubsonicSong])?
+    var resolvePlaylistIndices: (() -> [Int])?
     var foregroundStyle: Color = .secondary
     var app: AppState?
     var playlist: PlaylistSummary?
@@ -237,12 +231,20 @@ struct SongEllipsisMenu: View {
                     }
                     return selection.isEmpty ? [song] : selection
                 }()
+                let resolvedIndices: [Int] = {
+                    if targets.count > 1, let resolvePlaylistIndices {
+                        let indices = resolvePlaylistIndices()
+                        if !indices.isEmpty { return indices }
+                    }
+                    return playlistIndex.map { [$0] } ?? []
+                }()
                 let menu = buildSongActionMenu(
                     for: song,
                     app: resolvedApp,
                     selection: targets,
                     playlist: playlist,
                     playlistIndex: playlistIndex,
+                    playlistIndices: resolvedIndices,
                     extraActions: extraActions
                 )
                 NSMenu.popUpContextMenu(menu, with: event, for: view)
@@ -252,17 +254,7 @@ struct SongEllipsisMenu: View {
         .contentShape(Rectangle())
         .help("More".localized)
         .accessibilityLabel("Song Actions".localized)
-        .onHover { hovering in
-            if !compact {
-                let next = hovering && !ScrollGate.shared.isScrolling
-                if isHovering != next {
-                    isHovering = next
-                }
-            }
-        }
-        .onDisappear {
-            isHovering = false
-        }
+        .scrollGatedHover($isHovering, enabled: !compact)
     }
 }
 
@@ -294,8 +286,8 @@ private final class EllipsisClickNSView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard bounds.contains(point) else { return nil }
-        return self
+        let local = superview.map { convert(point, from: $0) } ?? point
+        return bounds.contains(local) ? self : nil
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -331,7 +323,7 @@ struct ActionPill: View {
     }
 }
 
-struct ActionPillLabel: View {
+private struct ActionPillLabel: View {
     let title: String
     let systemImage: String
     let filled: Bool
@@ -356,10 +348,11 @@ struct ActionPillLabel: View {
     }
 }
 
-struct RoundFavoriteButton: View {
-    let isStarred: Bool
+private struct RoundSurfaceButton<Icon: View>: View {
     var size: CGFloat = 32
+    let label: String
     let action: () -> Void
+    @ViewBuilder let icon: (Bool) -> Icon
 
     @State private var hovering = false
 
@@ -368,41 +361,48 @@ struct RoundFavoriteButton: View {
             ZStack {
                 Circle()
                     .fill(hovering ? AMColor.surfaceTertiaryHover : AMColor.surfaceLight)
-
-                Image(systemName: isStarred ? "star.fill" : "star")
-                    .font(.system(size: 14))
-                    .foregroundStyle(isStarred ? AMColor.accent : Color.secondary)
+                icon(hovering)
             }
+            .frame(width: size, height: size)
+            .contentShape(Circle())
             .onHover { hovering = $0 }
         }
         .buttonStyle(.plain)
         .frame(width: size, height: size)
-        .contentShape(Circle())
-        .help(isStarred ? "Remove from Favorites".localized : "Add to Favorites".localized)
-        .accessibilityLabel(isStarred ? "Remove from Favorites".localized : "Add to Favorites".localized)
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 
-struct EditRulesButton: View {
+struct RoundFavoriteButton: View {
+    let isStarred: Bool
+    var size: CGFloat = 32
     let action: () -> Void
-    @State private var hovered = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: "gearshape.fill")
-                    .font(.caption2.weight(.semibold))
-                Text("Edit Rules".localized)
-                    .font(.callout.bold())
-            }
-            .foregroundStyle(AMColor.accent)
-            .brightness(hovered ? 0.15 : 0)
-            .padding(.vertical, 4)
-            .frame(minHeight: 24)
-            .contentShape(Rectangle())
+        RoundSurfaceButton(
+            size: size,
+            label: isStarred ? "Remove from Favorites".localized : "Add to Favorites".localized,
+            action: action
+        ) { _ in
+            Image(systemName: isStarred ? "star.fill" : "star")
+                .font(.system(size: 14))
+                .foregroundStyle(isStarred ? AMColor.accent : Color.secondary)
         }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+    }
+}
+
+struct RoundInfoButton: View {
+    var title: String = "Artist Information".localized
+    var size: CGFloat = 32
+    let action: () -> Void
+
+    var body: some View {
+        RoundSurfaceButton(size: size, label: title, action: action) { hovering in
+            Image(systemName: "info")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(hovering ? Color.primary : Color.secondary)
+        }
     }
 }
 

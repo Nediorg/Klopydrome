@@ -7,21 +7,24 @@ struct SongActionContext {
     let app: AppState
     let song: SubsonicSong
     let playlist: PlaylistSummary?
-    let playlistIndex: Int?
+    let playlistIndices: [Int]
     let targets: [SubsonicSong]
+    let uniqueTargets: [SubsonicSong]
 
     init(
         app: AppState,
         song: SubsonicSong,
         selection: [SubsonicSong] = [],
         playlist: PlaylistSummary? = nil,
-        playlistIndex: Int? = nil
+        playlistIndices: [Int] = []
     ) {
         self.app = app
         self.song = song
         self.playlist = playlist
-        self.playlistIndex = playlistIndex
-        self.targets = selection.isEmpty ? [song] : selection
+        self.playlistIndices = Array(Set(playlistIndices)).sorted()
+        let resolved = selection.isEmpty ? [song] : selection
+        self.targets = resolved
+        self.uniqueTargets = resolved.uniqued()
     }
 
     var effectivePlaylist: PlaylistSummary? {
@@ -34,31 +37,38 @@ struct SongActionContext {
 
     var removablePlaylist: PlaylistSummary? {
         guard let target = effectivePlaylist,
-              !(target.isReadonly ?? false),
-              !target.isSmart else {
+              !target.isSmart,
+              app.canEditPlaylist(target) else {
             return nil
         }
         return target
     }
 
-    var isStarred: Bool { app.isStarred(song) }
+    var isStarred: Bool {
+        uniqueTargets.allSatisfy { app.isStarred($0) }
+    }
+
+    var sharedRating: Int? {
+        guard let first = uniqueTargets.first else { return nil }
+        let rating = app.effectiveRating(for: first)
+        guard rating > 0 else { return nil }
+        return uniqueTargets.allSatisfy { app.effectiveRating(for: $0) == rating } ? rating : nil
+    }
 
     var primaryCached: Bool {
-        targets.count > 1 ? targets.allSatisfy { app.isCached($0) } : app.isCached(song)
+        uniqueTargets.allSatisfy { app.isCached($0) }
     }
 
     var primaryDownloading: Bool {
-        targets.count > 1
-            ? targets.allSatisfy { app.downloadingSongIDs.contains($0.id) }
-            : app.downloadingSongIDs.contains(song.id)
+        uniqueTargets.allSatisfy { app.downloadingSongIDs.contains($0.id) }
     }
 
     var isPlayableOffline: Bool {
-        targets.allSatisfy { app.isPlayable($0) }
+        uniqueTargets.allSatisfy { app.isPlayable($0) }
     }
 
     var editablePlaylists: [PlaylistSummary] {
-        app.library.playlists.filter { !($0.isReadonly ?? false) && !$0.isSmart }
+        app.library.playlists.filter { !$0.isSmart && app.canEditPlaylist($0) }
     }
 
     var recentEditablePlaylists: [PlaylistSummary] {
@@ -72,42 +82,54 @@ struct SongActionContext {
 
     func toggleStar() {
         guard app.confirmOfflineAction() else { return }
-        targets.forEach { app.toggleStar($0, skipOfflineConfirm: true) }
+        let desired = !isStarred
+        for target in uniqueTargets where app.isStarred(target) != desired {
+            app.setStarred(desired, for: target, skipOfflineConfirm: true)
+        }
     }
 
     func cancelDownload() {
-        targets.forEach { app.cancelSongDownload($0) }
+        uniqueTargets.forEach { app.cancelSongDownload($0) }
     }
 
     func toggleDownload() {
         if primaryCached {
-            targets.forEach { target in Task { await app.removeFromCache(target) } }
+            uniqueTargets.forEach { target in Task { await app.removeFromCache(target) } }
         } else {
-            app.cacheSongs(targets)
+            app.cacheSongs(uniqueTargets)
         }
     }
 
     func rate(_ star: Int) {
         guard app.confirmOfflineAction() else { return }
-        targets.forEach {
-            app.setRating(
-                star == app.effectiveRating(for: $0) ? 0 : star,
-                for: $0,
-                skipOfflineConfirm: true
-            )
+        let desired = uniqueTargets.allSatisfy { app.effectiveRating(for: $0) == star } ? 0 : star
+        for target in uniqueTargets {
+            app.setRating(desired, for: target, skipOfflineConfirm: true)
         }
     }
 
     func removeFromPlaylist(_ targetPlaylist: PlaylistSummary) {
         guard app.confirmOfflineAction() else { return }
         Task {
-            await app.removeSong(song, from: targetPlaylist, at: playlistIndex)
+            if !playlistIndices.isEmpty {
+                await app.removeSongsFromPlaylist(
+                    playlistID: targetPlaylist.id,
+                    at: playlistIndices,
+                    skipOfflineConfirm: true
+                )
+            } else if targets.count > 1 {
+                await app.removeSongs(targets, from: targetPlaylist, skipOfflineConfirm: true)
+            } else {
+                await app.removeSong(song, from: targetPlaylist, at: nil, skipOfflineConfirm: true)
+            }
         }
     }
 
     func copySummary() {
-        let parts = [song.displayTitle, song.artist, song.album].compactMap { $0 }
+        let lines = targets.map { item in
+            [item.displayTitle, item.artist, item.album].compactMap { $0 }.joined(separator: " — ")
+        }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(parts.joined(separator: " — "), forType: .string)
+        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
     }
 }

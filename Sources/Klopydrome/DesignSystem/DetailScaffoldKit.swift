@@ -1,15 +1,13 @@
-import NavidromeClient
 import SwiftUI
 
 struct DetailUnavailableView: View {
     var title: String = "Failed to load tracks".localized
-    let message: String
     var systemImage: String = "exclamationmark.triangle"
-    var padded: Bool = true
+    let message: String
     var onRetry: (() -> Void)?
 
     var body: some View {
-        let content = ContentUnavailableView {
+        ContentUnavailableView {
             Label(title, systemImage: systemImage)
         } description: {
             Text(message)
@@ -20,31 +18,6 @@ struct DetailUnavailableView: View {
                     .controlSize(.regular)
             }
         }
-        if padded {
-            content
-                .frame(maxWidth: .infinity)
-                .padding(.top, 40)
-                .padding(.bottom, 60)
-        } else {
-            content
-        }
-    }
-}
-
-struct LibraryUnavailableView: View {
-    let title: String
-    let systemImage: String
-    let message: String
-    var retry: (() -> Void)?
-
-    var body: some View {
-        DetailUnavailableView(
-            title: title,
-            message: message,
-            systemImage: systemImage,
-            padded: false,
-            onRetry: retry
-        )
     }
 }
 

@@ -1,7 +1,6 @@
-import NavidromeClient
 import SwiftUI
 
-struct SkeletonSongRow: View {
+private struct SkeletonSongRow: View {
     var showAlbum: Bool = true
     var showsArtist: Bool = true
     var forMask: Bool = false
@@ -76,7 +75,7 @@ struct SkeletonSongList: View {
     }
 }
 
-struct SkeletonCard: View {
+private struct SkeletonCard: View {
     var size: CGFloat = 150
     var isCircle: Bool = false
     var forMask: Bool = false

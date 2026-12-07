@@ -138,7 +138,7 @@ struct SongTable: View {
                 return .songs(orderedIDs)
             }
         }
-        return .song(song.id, exportInfo: app.exportInfo(for: song, allowRemote: false))
+        return .song(song.id)
     }
 
     var body: some View {
@@ -179,7 +179,7 @@ struct SongTable: View {
             )
         )
         .contextMenu(forSelectionType: SubsonicSong.ID.self) { ids in
-            if let id = ids.first, let song = songs.first(where: { $0.id == id }) {
+            if let song = songs.first(where: { ids.contains($0.id) }) {
                 SongContextMenu(song: song, songs: songs, selection: ids, app: app)
             }
         } primaryAction: { ids in
@@ -215,6 +215,12 @@ struct SongTable: View {
         textColumn(.added) { SongTable.addedDateText($0.created) }
     }
 
+    private func selectedTargets(for song: SubsonicSong) -> [SubsonicSong] {
+        guard selection.contains(song.id), selection.count > 1 else { return [song] }
+        let selected = displayedSongs.filter { selection.contains($0.id) }
+        return selected.count > 1 ? selected : [song]
+    }
+
     @TableColumnBuilder<SubsonicSong, KeyPathComparator<SubsonicSong>>
     private func titleColumn() -> some TableColumnContent<SubsonicSong, KeyPathComparator<SubsonicSong>> {
         let column = SongColumn.title
@@ -222,7 +228,8 @@ struct SongTable: View {
             TitleColumnCell(
                 song: song,
                 app: app,
-                hoverState: hoverManager.state(for: song.id)
+                hoverState: hoverManager.state(for: song.id),
+                resolveSelection: { selectedTargets(for: song) }
             )
         }
         .width(min: column.minWidth, ideal: column.idealWidth, max: column.maxWidth)
@@ -239,17 +246,26 @@ struct SongTable: View {
         .width(min: column.minWidth, ideal: column.idealWidth, max: column.maxWidth)
         .alignment(column.alignment)
         .customizationID(column.id)
+        .disabledCustomizationBehavior(.visibility)
     }
 
     @TableColumnBuilder<SubsonicSong, KeyPathComparator<SubsonicSong>>
     private func favoriteColumn() -> some TableColumnContent<SubsonicSong, KeyPathComparator<SubsonicSong>> {
         let column = SongColumn.favorite
         TableColumn(column.headerText, sortUsing: column.comparator) { (song: SubsonicSong) in
-            FavoriteCell(song: song, app: app, hoverState: hoverManager.state(for: song.id))
+            FavoriteCell(
+                song: song,
+                app: app,
+                hoverState: hoverManager.state(for: song.id),
+                onToggle: {
+                    SongActionContext(app: app, song: song, selection: selectedTargets(for: song)).toggleStar()
+                }
+            )
         }
         .width(min: column.minWidth, ideal: column.idealWidth, max: column.maxWidth)
         .alignment(column.alignment)
         .customizationID(column.id)
+        .disabledCustomizationBehavior(.visibility)
     }
 
     @TableColumnBuilder<SubsonicSong, KeyPathComparator<SubsonicSong>>
@@ -257,7 +273,9 @@ struct SongTable: View {
         let column = SongColumn.rating
         TableColumn(column.headerText, sortUsing: column.comparator) { (song: SubsonicSong) in
             if app.effectiveRating(for: song) > 0 {
-                RatingStars(song: song, app: app, size: 10, spacing: 2)
+                RatingStars(song: song, app: app, size: 10, spacing: 2) { star in
+                    SongActionContext(app: app, song: song, selection: selectedTargets(for: song)).rate(star)
+                }
             }
         }
         .width(min: column.minWidth, ideal: column.idealWidth, max: column.maxWidth)
@@ -274,6 +292,7 @@ struct SongTable: View {
             Text(value(song))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .opacity(app.isPlayable(song) ? 1.0 : 0.45)
         }
         .width(min: column.minWidth, ideal: column.idealWidth, max: column.maxWidth)
         .alignment(column.alignment)
@@ -289,6 +308,7 @@ struct SongTable: View {
             Text(value(song))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+                .opacity(app.isPlayable(song) ? 1.0 : 0.45)
         }
         .width(min: column.minWidth, ideal: column.idealWidth, max: column.maxWidth)
         .alignment(column.alignment)
@@ -325,6 +345,7 @@ private struct TitleColumnCell: View {
     let song: SubsonicSong
     let app: AppState
     let hoverState: RowHoverState
+    let resolveSelection: () -> [SubsonicSong]
 
     private var isCurrent: Bool { app.player.currentSong?.id == song.id }
 
@@ -342,10 +363,16 @@ private struct TitleColumnCell: View {
                 ExplicitBadge()
             }
             Spacer(minLength: 4)
-            TitleEllipsisButton(song: song, app: app, hoverState: hoverState)
+            TitleEllipsisButton(
+                song: song,
+                app: app,
+                hoverState: hoverState,
+                resolveSelection: resolveSelection
+            )
         }
         .padding(.leading, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .opacity(app.isPlayable(song) ? 1.0 : 0.45)
     }
 }
 
@@ -353,11 +380,13 @@ private struct TitleEllipsisButton: View {
     let song: SubsonicSong
     let app: AppState
     let hoverState: RowHoverState
+    let resolveSelection: () -> [SubsonicSong]
 
     var body: some View {
         if hoverState.isHovered {
             SongEllipsisMenu(
                 song: song,
+                resolveSelection: resolveSelection,
                 foregroundStyle: AMColor.accent,
                 app: app,
                 compact: true,
@@ -373,9 +402,16 @@ private struct FavoriteCell: View {
     let song: SubsonicSong
     let app: AppState
     let hoverState: RowHoverState
+    let onToggle: () -> Void
 
     var body: some View {
-        TrackFavoriteButton(song: song, app: app, isHovered: hoverState.isHovered, size: 16)
+        TrackFavoriteButton(
+            song: song,
+            app: app,
+            isHovered: hoverState.isHovered,
+            size: 16,
+            onToggle: onToggle
+        )
     }
 }
 
