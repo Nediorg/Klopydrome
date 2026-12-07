@@ -2,9 +2,9 @@
 #
 # Packages the built release .app into a distributable zip under dist/.
 # Usage:
-#   ./scripts/package-release.sh [--app path]
+#   ./scripts/package-release.sh [path/to/Klopydrome.app]
 #
-# Produces dist/Klopydrome-<version>-macos.zip
+# Produces dist/Klopydrome-<version>-macos-<arch>.zip (arm64, x86_64, or universal)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -37,8 +37,20 @@ done
 codesign --verify --deep --strict "$APP" \
     || { echo "error: app bundle signature verification failed" >&2; exit 1; }
 
+APP_BIN="$APP/Contents/MacOS/$APP_NAME"
+BIN_ARCHS="$(xcrun lipo -archs "$APP_BIN" 2>/dev/null || true)"
+case "$BIN_ARCHS" in
+    arm64)  ARCH_SUFFIX="arm64" ;;
+    x86_64) ARCH_SUFFIX="x86_64" ;;
+    *" "*)  ARCH_SUFFIX="universal" ;;
+    *)
+        echo "error: unable to determine binary architecture from '$APP_BIN' (got '$BIN_ARCHS')" >&2
+        exit 1
+        ;;
+esac
+
 DIST="$PWD/dist"
-ARCHIVE="$DIST/$APP_NAME-$VERSION-macos.zip"
+ARCHIVE="$DIST/$APP_NAME-$VERSION-macos-$ARCH_SUFFIX.zip"
 mkdir -p "$DIST"
 rm -f "$ARCHIVE"
 

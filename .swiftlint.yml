@@ -2,8 +2,7 @@
 # Code-size limits are strictly enforced. Subjective style rules that trigger
 # on idiomatic conventions (e.g. short color/math variables) are disabled.
 
-# Paths excluded from linting (build artifacts, 3rd-party upstream docs and
-# the user-maintained misc/ workspace with reference materials and snippets).
+# Paths excluded from linting.
 excluded:
   - .build
   - dist
@@ -42,3 +41,25 @@ file_length:
 function_parameter_count:
   warning: 5
   error: 8
+
+custom_rules:
+  no_enumerated_foreach:
+    name: "No Enumerated Array ForEach"
+    regex: 'ForEach\(\s*Array\([^)]+\.enumerated\(\)\)'
+    message: "Use index ranges (0..<list.count) or stable ids instead of Array(list.enumerated()) in ForEach."
+    severity: warning
+  no_cyrillic_localized_key:
+    name: "English Canonical Localization Keys"
+    regex: '"[^"]*[А-Яа-яЁё][^"]*"\.localized'
+    message: "Localization keys in Swift code must be English canonical strings."
+    severity: warning
+  no_hardcoded_user_path:
+    name: "No Hardcoded User Path"
+    regex: '"/Users/'
+    message: "Do not hardcode machine-specific /Users/ paths."
+    severity: warning
+  no_coarse_mpv_seek:
+    name: "Exact MPV Seek Required"
+    regex: 'mpvCommand\(\["seek",\s*[^,\]]+,\s*"absolute"\]\)'
+    message: 'Use "absolute+exact" for mpv seek to avoid keyframe undershoot.'
+    severity: warning

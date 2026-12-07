@@ -35,6 +35,7 @@ package_framework() {
     sdk="$(xcrun --sdk macosx --show-sdk-path)"
     clang="$(xcrun --sdk macosx --find clang)"
     temp="$(mktemp -d "${TMPDIR:-/tmp}/klopydrome-mpvkit.XXXXXX")"
+    trap 'rm -rf "$temp"' RETURN EXIT
 
     for arch in arm64 x86_64; do
         local archives=(
@@ -71,10 +72,13 @@ package_framework() {
 
         "$clang" -dynamiclib -arch "$arch" -isysroot "$sdk" \
             -target "$arch-apple-macos12.0" -mmacosx-version-min=12.0 \
-            -Wl,-u,_mpv_command -Wl,-u,_mpv_create -Wl,-u,_mpv_initialize \
-            -Wl,-u,_mpv_observe_property -Wl,-u,_mpv_set_option_string \
-            -Wl,-u,_mpv_set_property -Wl,-u,_mpv_set_wakeup_callback \
+            -Wl,-u,_mpv_command -Wl,-u,_mpv_command_ret -Wl,-u,_mpv_create \
+            -Wl,-u,_mpv_free_node_contents -Wl,-u,_mpv_get_property \
+            -Wl,-u,_mpv_initialize -Wl,-u,_mpv_observe_property \
+            -Wl,-u,_mpv_set_option_string -Wl,-u,_mpv_set_property \
+            -Wl,-u,_mpv_set_property_string -Wl,-u,_mpv_set_wakeup_callback \
             -Wl,-u,_mpv_terminate_destroy -Wl,-u,_mpv_wait_event \
+            -Wl,-exported_symbol,'_mpv_*' \
             -Wl,-dead_strip -Wl,-undefined,dynamic_lookup \
             -Wl,-install_name,@rpath/Libmpv.framework/Versions/A/Libmpv \
             "${archives[@]}" \
@@ -85,6 +89,7 @@ package_framework() {
             -framework IOKit -framework MediaPlayer -framework Security \
             -framework VideoToolbox -lc++ -lbz2 -liconv -lz \
             -o "$temp/Libmpv-$arch"
+        strip -x "$temp/Libmpv-$arch"
     done
 
     lipo -create "$temp/Libmpv-arm64" "$temp/Libmpv-x86_64" \
