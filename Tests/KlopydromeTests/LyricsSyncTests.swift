@@ -70,33 +70,17 @@ final class LyricsSyncTests: XCTestCase {
         XCTAssertEqual(words[1].start, 65.0, accuracy: 0.001)
     }
 
-    func testMalformedMarkerKeepsPreviousStart() {
+    func testMalformedMarkerAndLiteralAngleBracketStayIntact() {
         let words = WordSyncParser.parse("a <oops>b", lineStart: 3.0)
-        XCTAssertEqual(words.count, 2)
+        XCTAssertEqual(words.map(\.text).joined(), "a <oops>b")
         XCTAssertEqual(words[0].start, 3.0)
-        XCTAssertEqual(words[1].start, 3.0)
+
+        let unclosed = WordSyncParser.parse("a < b", lineStart: 1.0)
+        XCTAssertEqual(unclosed.map(\.text).joined(), "a < b")
     }
 
-    // MARK: Sync correction (LyricsStore timeOffsets)
+    // MARK: Sync correction (universal lyricsDefaultOffset)
 
-    func testEmptyStoreHasZeroOffset() {
-        let store = LyricsStore()
-        XCTAssertEqual(store.timeOffsetSeconds, 0, accuracy: 0.001)
-    }
-
-    func testStoredOffsetIsReadBackAfterSet() {
-        let store = LyricsStore()
-        store.loadedForSongID = "song-1"
-        store.timeOffsetSeconds = 2.5
-        XCTAssertEqual(store.timeOffsetSeconds, 2.5, accuracy: 0.001)
-        store.loadedForSongID = "song-2"
-        XCTAssertEqual(store.timeOffsetSeconds, 0, accuracy: 0.001)
-    }
-
-    /// Contract used by LyricsView: it feeds `currentTime + timeOffsetSeconds`
-    /// into `activeLineIndex(at:)`. Positive offset → highlight EARLIER: with
-    /// +1 s the view probes a line starting at 10 s as soon as the audio
-    /// reaches 9 s, whereas the raw lookup would wait until 10 s.
     func testPositiveOffsetActivatesLineEarlier() {
         let store = LyricsStore()
         store.loadedForSongID = "song-1"
@@ -105,18 +89,11 @@ final class LyricsSyncTests: XCTestCase {
             SyncedLine(start: 20_000, value: "twenty")
         ]
         let offset: Double = 1.0
-        // Raw lookup at audio 9.2 s → no line is active yet (before `ten`).
         XCTAssertNil(store.activeLineIndex(at: 9.2))
-        // Shifted lookup the view performs at the same audio time:
-        // 9.2 + 1.0 = 10.2 s → the 10 s line is now active (highlight earlier).
         XCTAssertEqual(store.activeLineIndex(at: 9.2 + offset), 0)
-        // Two lines later: 19.2 + 1.0 = 20.2 s → 20 s line active already at
-        // audio 19.2 s.
         XCTAssertEqual(store.activeLineIndex(at: 19.2 + offset), 1)
     }
 
-    /// Negative offset pushes the highlight LATER: at audio 20.5 s the view
-    /// probes 20.5 - 1 = 19.5 s, so the 20 s line is NOT active yet.
     func testNegativeOffsetShiftsHighlightLater() {
         let store = LyricsStore()
         store.loadedForSongID = "song-1"
@@ -125,65 +102,8 @@ final class LyricsSyncTests: XCTestCase {
             SyncedLine(start: 20_000, value: "twenty")
         ]
         let offset: Double = -1.0
-        // Raw lookup at audio 20.5 s would already pick the 20 s line.
         XCTAssertEqual(store.activeLineIndex(at: 20.5), 1)
-        // Shifted lookup: 20.5 - 1 = 19.5 s → still on the 10 s line.
         XCTAssertEqual(store.activeLineIndex(at: 20.5 + offset), 0)
-    }
-
-    // MARK: Rate (stretch) correction — LyricsStore timeRates
-
-    func testEmptyStoreHasUnityRate() {
-        let store = LyricsStore()
-        XCTAssertEqual(store.timeRate, 1.0, accuracy: 0.001)
-    }
-
-    func testStoredRateIsReadBackAfterSet() {
-        let store = LyricsStore()
-        store.loadedForSongID = "song-1"
-        store.timeRate = 1.05
-        XCTAssertEqual(store.timeRate, 1.05, accuracy: 0.001)
-        store.loadedForSongID = "song-2"
-        XCTAssertEqual(store.timeRate, 1.0, accuracy: 0.001)
-    }
-
-    /// Contract used by LyricsView: it feeds `currentTime * rate + offset`
-    /// into `activeLineIndex(at:)`. A rate > 1 makes the highlight advance
-    /// FASTER than the audio, so it activates lines progressively earlier —
-    /// the fix for lyrics that drift late over the song.
-    func testRateAboveOneActivatesLinesEarlier() {
-        let store = LyricsStore()
-        store.loadedForSongID = "song-1"
-        store.syncedLines = [
-            SyncedLine(start: 10_000, value: "ten"),
-            SyncedLine(start: 20_000, value: "twenty")
-        ]
-        let rate: Double = 2.0
-        // Raw lookup at audio 9.5 s → no line active yet.
-        XCTAssertNil(store.activeLineIndex(at: 9.5))
-        // Scaled lookup the view performs at the same audio time:
-        // 9.5 * 2 = 19 s → the 10 s line is active already.
-        XCTAssertEqual(store.activeLineIndex(at: 9.5 * rate), 0)
-        // A bit further: 10.5 * 2 = 21 s → the 20 s line activates at audio
-        // 10.5 s instead of 20 s.
-        XCTAssertEqual(store.activeLineIndex(at: 10.5 * rate), 1)
-    }
-
-    /// Rate < 1 slows the highlight: at audio 30 s the view probes 30 * 0.5
-    /// = 15 s, so the 20 s line is NOT active yet even though raw playback
-    /// would have reached it.
-    func testRateBelowOneShiftsHighlightLater() {
-        let store = LyricsStore()
-        store.loadedForSongID = "song-1"
-        store.syncedLines = [
-            SyncedLine(start: 10_000, value: "ten"),
-            SyncedLine(start: 20_000, value: "twenty")
-        ]
-        let rate: Double = 0.5
-        // Raw lookup at audio 30 s picks the 20 s line.
-        XCTAssertEqual(store.activeLineIndex(at: 30), 1)
-        // Scaled lookup: 30 * 0.5 = 15 s → still on the 10 s line.
-        XCTAssertEqual(store.activeLineIndex(at: 30 * rate), 0)
     }
 
     // MARK: LRC text parsing (`LrcTextParser`) — classic-endpoint fallback
@@ -200,8 +120,12 @@ final class LyricsSyncTests: XCTestCase {
 
     /// LRC fractions of 1, 2 and 3 digits all normalize to milliseconds.
     func testLrcFractionDigitsNormalize() {
-        let lines = LrcTextParser.parse("[00:01.8]a\n[00:02.80]b\n[00:03.800]c")
-        XCTAssertEqual(lines.map(\.start), [1_800, 2_800, 3_800])
+        let lines = LrcTextParser.parse("[00:01.8]a\n[00:02.80]b\n[00:03.800]c\n[00:04.1234]d")
+        XCTAssertEqual(lines.count, 4)
+        XCTAssertEqual(lines[0].start ?? 0, 1_800, accuracy: 0.01)
+        XCTAssertEqual(lines[1].start ?? 0, 2_800, accuracy: 0.01)
+        XCTAssertEqual(lines[2].start ?? 0, 3_800, accuracy: 0.01)
+        XCTAssertEqual(lines[3].start ?? 0, 4_123.4, accuracy: 0.01)
     }
 
     /// A single line may carry several timestamps; each becomes a synced line.
@@ -436,6 +360,40 @@ final class EnhancedLyricsSyncTests: XCTestCase {
         XCTAssertEqual(words[2].text, "I")
         XCTAssertEqual(words.map(\.text).joined(), lineText)
     }
+
+    func testBuildSyncedWordsPreservesGapsBetweenOpenSubsonicWordCues() {
+        let lineText = "hello world"
+        let cues = [
+            LyricsCue(start: 10_000, end: 10_700, byteStart: 0, byteEnd: 4, value: "hello"),
+            LyricsCue(start: 10_700, end: 11_500, byteStart: 6, byteEnd: 10, value: "world")
+        ]
+
+        let words = LyricsStore.buildSyncedWords(cues: cues, lineText: lineText, shift: 0)
+        XCTAssertEqual(words.map(\.text).joined(), lineText)
+        XCTAssertGreaterThan(words.count, 1)
+
+        let store = LyricsStore()
+        store.syncedLines = [SyncedLine(start: 10_000, value: lineText)]
+        store.wordsByLine = [0: words]
+        XCTAssertTrue(store.cachedLineDisplayInfo(for: 0).wordSync)
+    }
+
+    func testUnsortedTimedLinesStillResolveActiveLineIndex() {
+        let store = LyricsStore()
+        store.syncedLines = [
+            SyncedLine(start: 20_000, value: "second"),
+            SyncedLine(start: 10_000, value: "first")
+        ]
+        XCTAssertEqual(store.activeLineIndex(at: 12.0), 1)
+        XCTAssertEqual(store.activeLineIndex(at: 25.0), 0)
+    }
+
+    func testLoadWithoutClientAndCacheRollsBackLoadedSongID() async {
+        let store = LyricsStore()
+        let song = SubsonicSong(id: "offline-song", title: "Offline")
+        await store.load(song: song, client: nil, cache: nil)
+        XCTAssertNil(store.loadedForSongID)
+    }
 }
 
 // MARK: - Pause Markers
@@ -459,9 +417,52 @@ final class LyricsPauseMarkerTests: XCTestCase {
         XCTAssertEqual(LyricsPauseMarker.progress(at: 10, from: 10, until: 10), 1)
     }
 
-    func testPauseMarkerFillResetsAfterSilenceEnds() {
-        XCTAssertEqual(LyricsPauseMarker.fillProgress(for: 0), 0)
-        XCTAssertEqual(LyricsPauseMarker.fillProgress(for: 0.5), 0.5)
-        XCTAssertEqual(LyricsPauseMarker.fillProgress(for: 1), 0)
+    @MainActor
+    func testSeekTargetTimeResistsSmallSeekUndershoot() {
+        let store = LyricsStore()
+        store.syncedLines = [
+            SyncedLine(start: 10_000, value: "line zero"),
+            SyncedLine(start: 20_000, value: "line one")
+        ]
+        let target = LyricsView.seekTargetTime(lineStartMs: 20_000, offset: 0)
+        XCTAssertEqual(target, 20.0, accuracy: 0.001)
+        let landedAfterUndershoot = target - 0.05
+        let effectiveTime = landedAfterUndershoot + 0.115
+        XCTAssertEqual(store.activeLineIndex(at: effectiveTime), 1)
+    }
+
+    func testWordWhiteFadeSettlesFromWhiteToSungColor() {
+        XCTAssertEqual(KaraokeLine.wordSettledOpacity(at: 9.9, wordStart: 10, sungAt: 11), 0.5)
+        XCTAssertEqual(KaraokeLine.wordSettledOpacity(at: 10, wordStart: 10, sungAt: 11), 1)
+        let middle = KaraokeLine.wordSettledOpacity(at: 10.14, wordStart: 10, sungAt: 11)
+        XCTAssertLessThan(middle, 1)
+        XCTAssertGreaterThan(middle, 0.85)
+        XCTAssertEqual(KaraokeLine.wordSettledOpacity(at: 10.3, wordStart: 10, sungAt: 11), 0.85)
+    }
+
+    @MainActor
+    func testLyricsRenderClockFreezesOnBuffering() async throws {
+        let clock = LyricsRenderClock()
+        clock.synchronize(time: 10.0, isPlaying: true)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let timeWhilePlaying = clock.currentTime
+        XCTAssertGreaterThan(timeWhilePlaying, 10.0)
+        XCTAssertTrue(clock.shouldAnimate)
+
+        clock.synchronize(time: 10.0, isPlaying: false)
+        let frozenTime = clock.currentTime
+        XCTAssertFalse(clock.shouldAnimate)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(clock.currentTime, frozenTime, "Clock must freeze when buffering")
+    }
+
+    func testLineWrapWidthGuaranteesScaledFit() {
+        let wrap = LyricsView.lineWrapWidth(viewportWidth: 900, horizontalPadding: 40)
+        XCTAssertEqual(wrap * KaraokeLine.maxLineScale, 820, accuracy: 0.001)
+        XCTAssertEqual(
+            LyricsView.lineWrapWidth(viewportWidth: 10, horizontalPadding: 40),
+            0,
+            accuracy: 0.001
+        )
     }
 }

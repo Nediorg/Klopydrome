@@ -150,7 +150,7 @@ struct LyricsPauseMarker: View {
     @ViewBuilder
     private var markerContent: some View {
         let isTimelineActive = isCurrent && isPlaying && countdownEnabled && Motion.enabled
-        if let renderClock, isTimelineActive, renderClock.shouldAnimate {
+        if let renderClock, isTimelineActive {
             TimelineView(.animation(minimumInterval: 1 / 60)) { _ in
                 let current = renderClock.currentTime
                 let isActive = isCurrent || isWithinPauseWindow(current: current)
@@ -253,10 +253,5 @@ struct LyricsPauseMarker: View {
     static func progress(at currentTime: Double, from start: Double, until end: Double) -> Double {
         guard end > start else { return currentTime >= end ? 1 : 0 }
         return min(max((currentTime - start) / (end - start), 0), 1)
-    }
-
-    static func fillProgress(for progress: Double) -> Double {
-        let clamped = min(max(progress, 0), 1)
-        return clamped < 1 ? clamped : 0
     }
 }

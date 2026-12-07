@@ -21,30 +21,6 @@ extension KaraokeLine: Equatable {
     }
 }
 
-private struct KaraokeLineSpring<Content: View>: View {
-    let scale: CGFloat
-    let offsetY: CGFloat
-    let blur: CGFloat
-    let opacity: Double
-    let animation: Animation?
-    let animationValue: Int?
-    let isBrowsing: Bool
-    let hoverAnimation: Animation
-    let hoverValue: Bool
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        content()
-            .scaleEffect(scale, anchor: .leading)
-            .offset(y: offsetY)
-            .opacity(opacity)
-            .blur(radius: blur)
-            .animation(animation, value: animationValue)
-            .animation(.easeInOut(duration: 0.20), value: isBrowsing)
-            .animation(hoverAnimation, value: hoverValue)
-    }
-}
-
 struct KaraokeLine: View {
     @State private var isHovering = false
 
@@ -136,21 +112,17 @@ struct KaraokeLine: View {
     }
 
     private var styledLine: some View {
-        KaraokeLineSpring(
-            scale: lineScale,
-            offsetY: lineOffset,
-            blur: lineBlur,
-            opacity: lineOpacity,
-            animation: lineAnimation,
-            animationValue: activeLineIndex,
-            isBrowsing: isBrowsing,
-            hoverAnimation: .easeOut(duration: 0.10),
-            hoverValue: isHovering
-        ) {
-            styledContent
-                .font(fontSize.font)
-                .frame(maxWidth: textColumnWidth ?? .infinity, alignment: .leading)
-        }
+        styledContent
+            .font(fontSize.font)
+            .frame(maxWidth: textColumnWidth ?? .infinity, alignment: .leading)
+            .scaleEffect(lineScale, anchor: .leading)
+            .offset(y: lineOffset)
+            .opacity(lineOpacity)
+            .animation(lineAnimation, value: activeLineIndex)
+            .blur(radius: lineBlur)
+            .animation(LyricsMotionGeometry.blurAnimation, value: lineBlur)
+            .animation(.easeInOut(duration: 0.20), value: isBrowsing)
+            .animation(.easeOut(duration: 0.10), value: isHovering)
     }
 
     var visualDistance: Int {
@@ -218,7 +190,7 @@ struct KaraokeLine: View {
     @ViewBuilder
     private var styledContent: some View {
         if wordSync && state == .now {
-            if fillLive && Motion.enabled, let renderClock, renderClock.shouldAnimate {
+            if fillLive && Motion.enabled, let renderClock {
                 TimelineView(.animation(minimumInterval: 1 / 60)) { _ in
                     wordText(at: renderClock.currentTime)
                 }

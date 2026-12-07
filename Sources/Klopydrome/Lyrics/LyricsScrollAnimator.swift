@@ -12,11 +12,15 @@ struct LyricsLineFrameKey: PreferenceKey {
 struct LyricsScrollAnimator: NSViewRepresentable {
     @Binding var coordinator: LyricsScrollAnimator.Coordinator?
     var onUserScrollChange: ((Bool) -> Void)?
+    var onAttach: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
+        let view = ScrollAnchorView(frame: .zero)
+        view.onHierarchyChanged = { [weak coord = context.coordinator] in
+            coord?.handleHierarchyChanged()
+        }
         context.coordinator.hostedView = view
         return view
     }
@@ -24,6 +28,7 @@ struct LyricsScrollAnimator: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.hostedView = nsView
         context.coordinator.onUserScrollChange = onUserScrollChange
+        context.coordinator.onAttach = onAttach
         context.coordinator.setupScrollObserversIfNeeded()
         if coordinator !== context.coordinator {
             Task { @MainActor in coordinator = context.coordinator }
@@ -34,9 +39,24 @@ struct LyricsScrollAnimator: NSViewRepresentable {
         coordinator.teardown()
     }
 
+    private final class ScrollAnchorView: NSView {
+        var onHierarchyChanged: (() -> Void)?
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            onHierarchyChanged?()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onHierarchyChanged?()
+        }
+    }
+
     final class Coordinator: NSObject {
         weak var hostedView: NSView?
         var onUserScrollChange: ((Bool) -> Void)?
+        var onAttach: (() -> Void)?
         var lineFrames: [Int: CGRect] = [:]
 
         private var displayLink: CADisplayLink?
@@ -48,6 +68,13 @@ struct LyricsScrollAnimator: NSViewRepresentable {
         private var isObservingScroll = false
 
         var scrollView: NSScrollView? { hostedView?.enclosingScrollView }
+
+        func handleHierarchyChanged() {
+            setupScrollObserversIfNeeded()
+            if scrollView != nil {
+                onAttach?()
+            }
+        }
 
         func setupScrollObserversIfNeeded() {
             guard !isObservingScroll, let scrollV = scrollView else { return }
@@ -90,6 +117,7 @@ struct LyricsScrollAnimator: NSViewRepresentable {
             stopDrivers()
             hostedView = nil
             onUserScrollChange = nil
+            onAttach = nil
         }
 
         deinit {
@@ -97,14 +125,15 @@ struct LyricsScrollAnimator: NSViewRepresentable {
             stopDrivers()
         }
 
+        func jump(to offsetY: CGFloat) {
+            guard let scrollView, let target = clampedOrigin(for: offsetY, in: scrollView) else { return }
+            stopDrivers()
+            scrollView.contentView.setBoundsOrigin(target)
+        }
+
         func animate(to offsetY: CGFloat, duration: TimeInterval) {
-            guard let scrollView else { return }
-            let flipped = scrollView.documentView?.isFlipped ?? true
-            let clip = scrollView.contentView
-            let maxY = max(0, (scrollView.documentView?.frame.height ?? 0) - clip.bounds.height)
-            let targetY = min(max(0, offsetY), maxY)
-            let target = NSPoint(x: 0, y: flipped ? targetY : -targetY)
-            let current = clip.bounds.origin
+            guard let scrollView, let target = clampedOrigin(for: offsetY, in: scrollView) else { return }
+            let current = scrollView.contentView.bounds.origin
             guard abs(target.y - current.y) > 0.5 else { return }
 
             startOrigin = current
@@ -123,6 +152,14 @@ struct LyricsScrollAnimator: NSViewRepresentable {
                 link.add(to: .main, forMode: .common)
                 displayLink = link
             }
+        }
+
+        private func clampedOrigin(for offsetY: CGFloat, in scrollView: NSScrollView) -> NSPoint? {
+            let flipped = scrollView.documentView?.isFlipped ?? true
+            let clip = scrollView.contentView
+            let maxY = max(0, (scrollView.documentView?.frame.height ?? 0) - clip.bounds.height)
+            let targetY = min(max(0, offsetY), maxY)
+            return NSPoint(x: 0, y: flipped ? targetY : -targetY)
         }
 
         @objc private func glideStep(_ link: CADisplayLink) {

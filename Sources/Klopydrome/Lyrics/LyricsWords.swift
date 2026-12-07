@@ -22,13 +22,11 @@ enum WordSyncParser {
         var chunkStart = value.startIndex
         var cursor = value.startIndex
         while cursor < value.endIndex {
-            if value[cursor] == "<" {
+            if value[cursor] == "<",
+               let close = value[cursor...].firstIndex(of: ">"),
+               let seconds = parseMarker(String(value[value.index(after: cursor)..<close])) {
                 appendChunk(String(value[chunkStart..<cursor]), start: currentStart, to: &words)
-                guard let close = value[cursor...].firstIndex(of: ">") else { break }
-                let marker = value[value.index(after: cursor)..<close]
-                if let seconds = parseMarker(String(marker)) {
-                    currentStart = seconds
-                }
+                currentStart = seconds
                 chunkStart = value.index(after: close)
                 cursor = chunkStart
             } else {

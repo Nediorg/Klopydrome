@@ -70,17 +70,19 @@ enum LrcTextParser {
         let fraction: Double
         let wholeSeconds: Double
         if let dot = secondsText.firstIndex(where: { $0 == "." || $0 == ":" }) {
+            let wholeText = secondsText[..<dot]
             let fractionText = secondsText[secondsText.index(after: dot)...]
-            guard let value = Double(fractionText) else { return nil }
-            switch fractionText.count {
-            case 1: fraction = value * 100
-            case 2: fraction = value * 10
-            default: fraction = value
-            }
-            wholeSeconds = Double(secondsText[..<dot]) ?? 0
+            guard !wholeText.isEmpty,
+                  let whole = Double(wholeText),
+                  !fractionText.isEmpty,
+                  fractionText.allSatisfy(\.isNumber),
+                  let frac = Double("0.\(fractionText)") else { return nil }
+            fraction = frac * 1_000
+            wholeSeconds = whole
         } else {
+            guard let whole = Double(secondsText) else { return nil }
             fraction = 0
-            wholeSeconds = Double(secondsText) ?? 0
+            wholeSeconds = whole
         }
         let totalMs = hours * 3_600_000 + minutes * 60_000 + wholeSeconds * 1_000 + fraction
         return LrcTime(milliseconds: totalMs)

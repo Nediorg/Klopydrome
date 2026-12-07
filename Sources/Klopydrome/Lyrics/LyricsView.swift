@@ -19,8 +19,7 @@ struct LyricsView: View {
     @State private var autoScrollEnabled = true
     @State private var isUserScrolling = false
     private var isBrowsing: Bool { !autoScrollEnabled || isUserScrolling }
-    @State private var scrollTargetID: Int?
-    @State private var lastFollowDate = Date.distantPast
+    @State private var isInitiallyPositioned = false
     @State private var lineFramesBox = LineFramesBox()
     @State private var scrollCoordinator: LyricsScrollAnimator.Coordinator?
     @State private var lyricRenderClock = LyricsRenderClock()
@@ -32,7 +31,6 @@ struct LyricsView: View {
     private let lyricSpacing: CGFloat = 4
     private let lyricHorizontalPadding: CGFloat = 40
 
-    private let followLockout: TimeInterval = 1.2
     static let followDuration: TimeInterval = 0.4
     private static let lyricsScrollSpace = "lyricsScrollSpace"
     private static let lineLead: Double = 0.115
@@ -59,24 +57,36 @@ struct LyricsView: View {
             }
         }
         .onAppear {
-            refreshClockAndIndex()
+            refreshClockAndIndex(restartScheduler: true)
         }
         .task(id: app.player.displaySong?.id) {
-            guard let song = app.player.displaySong else { return }
+            guard let song = app.player.displaySong else {
+                app.lyrics.reset()
+                return
+            }
             await app.lyrics.load(song: song, client: app.client, cache: app.cache)
         }
         .background {
-            LyricsClockSynchronizer(onSync: refreshClockAndIndex)
+            LyricsClockSynchronizer { restartScheduler in
+                refreshClockAndIndex(restartScheduler: restartScheduler)
+            }
         }
         .onChange(of: app.lyrics.loadedForSongID) { _, _ in
             autoScrollEnabled = true
-            refreshClockAndIndex()
+            isInitiallyPositioned = false
+            lineFramesBox.frames.removeAll()
+            scrollCoordinator = nil
+            refreshClockAndIndex(restartScheduler: true)
+        }
+        .onChange(of: app.lyrics.syncedLines.count) { _, count in
+            guard count > 0 else { return }
+            refreshClockAndIndex(restartScheduler: true)
+            positionInitiallyIfNeeded()
         }
     }
 
     private var effectivePlaybackTime: Double {
-        (app.player.currentTime * app.lyrics.timeRate)
-            + app.lyrics.timeOffsetSeconds
+        app.player.currentTime
             + app.serverConfig.effectiveLyricsDefaultOffset
             + leadSeconds
     }
@@ -111,7 +121,6 @@ struct LyricsView: View {
                             displayInfo: app.lyrics.cachedLineDisplayInfo(for: index),
                             renderState: renderState
                         )
-                        .id(index)
                         .background(GeometryReader { lineGeo in
                             Color.clear.preference(
                                 key: LyricsLineFrameKey.self,
@@ -125,79 +134,83 @@ struct LyricsView: View {
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, lyricHorizontalPadding)
-                .scrollTargetLayout()
                 .coordinateSpace(name: Self.lyricsScrollSpace)
                 .onPreferenceChange(LyricsLineFrameKey.self) { newFrames in
                     lineFramesBox.frames = newFrames
                     scrollCoordinator?.lineFrames = newFrames
-                    if scrollTargetID == nil, let index = clockActiveIndex {
-                        follow(to: index)
-                    }
+                    positionInitiallyIfNeeded()
                 }
                 .background(alignment: .top) {
-                    LyricsScrollAnimator(coordinator: $scrollCoordinator) { isScrolling in
-                        isUserScrolling = isScrolling
-                        if isScrolling && autoScrollEnabled {
-                            autoScrollEnabled = false
+                    LyricsScrollAnimator(
+                        coordinator: $scrollCoordinator,
+                        onUserScrollChange: { isScrolling in
+                            isUserScrolling = isScrolling
+                            if isScrolling && autoScrollEnabled {
+                                autoScrollEnabled = false
+                            }
+                        },
+                        onAttach: {
+                            positionInitiallyIfNeeded()
                         }
-                    }
+                    )
                     .frame(width: 0, height: 0)
                 }
             }
-            .scrollPosition(id: $scrollTargetID, anchor: .center)
+            .opacity(isInitiallyPositioned ? 1 : 0)
             .scrollIndicators(.hidden)
+            .onAppear {
+                refreshClockAndIndex(restartScheduler: true)
+                positionInitiallyIfNeeded()
+            }
+            .onDisappear {
+                lineFramesBox.frames.removeAll()
+                scrollCoordinator = nil
+                isInitiallyPositioned = false
+            }
             .task(id: boundaryTaskKey) {
                 await runLineBoundaryScheduler()
             }
             .overlay(alignment: .bottom) {
-                if !autoScrollEnabled {
-                    Button(action: resumeFollowing) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.down.to.line")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("To Current Line".localized)
-                                .font(AMFont.miniTitle)
+                ZStack {
+                    if !autoScrollEnabled {
+                        Button(action: resumeFollowing) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.down.to.line")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("To Current Line".localized)
+                                    .font(AMFont.miniTitle)
+                            }
+                            .foregroundStyle(AMColor.primaryText)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(AMColor.primaryText.opacity(0.18), lineWidth: 0.5)
+                            }
+                            .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
                         }
-                        .foregroundStyle(AMColor.primaryText)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(AMColor.primaryText.opacity(0.18), lineWidth: 0.5)
-                        }
-                        .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
+                        .buttonStyle(.plain)
+                        .contentShape(Capsule())
+                        .padding(.bottom, 20)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    .buttonStyle(.plain)
-                    .contentShape(Capsule())
-                    .padding(.bottom, 20)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .animation(.spring(response: 0.32, dampingFraction: 0.88), value: autoScrollEnabled)
                 }
+                .animation(.spring(response: 0.32, dampingFraction: 0.88), value: autoScrollEnabled)
             }
 
             .onChange(of: clockActiveIndex, initial: true) { oldIndex, newIndex in
                 if let old = oldIndex, let new = newIndex, new != old {
                     scrollDirection = new >= old ? 1 : -1
                 }
-                guard autoScrollEnabled, let index = newIndex else { return }
+                guard isInitiallyPositioned, autoScrollEnabled, let index = newIndex else { return }
                 follow(to: index)
-            }
-            .onAppear {
-                centerInitialLine()
             }
             .onChange(of: scrollCoordinator) { _, coord in
                 guard let coord else { return }
                 coord.lineFrames = lineFramesBox.frames
-                if autoScrollEnabled, let index = clockActiveIndex {
-                    follow(to: index)
-                }
+                positionInitiallyIfNeeded()
             }
-        }
-        .onChange(of: scrollTargetID) { _, newID in
-            guard autoScrollEnabled, newID != clockActiveIndex else { return }
-            guard Date.now.timeIntervalSince(lastFollowDate) > followLockout else { return }
-            autoScrollEnabled = false
         }
         .mask(
             LinearGradient(
@@ -226,22 +239,31 @@ extension LyricsView {
     ) -> some View {
         let text = line.value ?? ""
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            LyricsPauseMarker(
-                progress: 0,
-                renderClock: lyricRenderClock,
-                pauseRange: pauseRange(at: index),
-                index: index,
-                activeLineIndex: renderState.activeIndex,
-                scrollDirection: renderState.scrollDirection,
-                lineDistance: index - (renderState.activeIndex ?? index),
-                isBrowsing: isBrowsing,
-                isPlaying: renderState.playing,
-                motion: renderState.motion,
-                blurEnabled: renderState.blurEnabled,
-                countdownEnabled: true
-            ) { seekToLine(index) }
-            .equatable()
-            .id(index)
+            if hasFollowingLyric(after: index) {
+                LyricsPauseMarker(
+                    progress: 0,
+                    renderClock: lyricRenderClock,
+                    pauseRange: pauseRange(at: index),
+                    index: index,
+                    activeLineIndex: renderState.activeIndex,
+                    scrollDirection: renderState.scrollDirection,
+                    lineDistance: index - (renderState.activeIndex ?? index),
+                    isBrowsing: isBrowsing,
+                    isPlaying: renderState.playing,
+                    motion: renderState.motion,
+                    blurEnabled: renderState.blurEnabled,
+                    countdownEnabled: true
+                ) { seekToLine(index) }
+                .equatable()
+                .id(index)
+            } else {
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .id(index)
+            }
         } else {
             karaokeLineRow(
                 line: line,
@@ -282,8 +304,7 @@ extension LyricsView {
         .id(index)
     }
 
-    private func follow(to index: Int) {
-        lastFollowDate = Date.now
+    private func follow(to index: Int, animated: Bool = true) {
         guard let animator = scrollCoordinator,
               let scrollView = animator.scrollView,
               let frame = animator.lineFrames[index] ?? lineFramesBox.frames[index] else { return }
@@ -293,21 +314,32 @@ extension LyricsView {
         let viewport = scrollView.contentView.bounds.height
         let anchorY = viewport * 0.50
         let offset = max(0, frame.midY - anchorY)
-        animator.animate(to: offset, duration: Self.followDuration)
+        if animated {
+            animator.animate(to: offset, duration: Self.followDuration)
+        } else {
+            animator.jump(to: offset)
+        }
+    }
+
+    private func positionInitiallyIfNeeded() {
+        guard !isInitiallyPositioned,
+              let animator = scrollCoordinator,
+              let scrollView = animator.scrollView,
+              scrollView.contentView.bounds.height > 0,
+              (scrollView.documentView?.frame.height ?? 0) > 0,
+              !lineFramesBox.frames.isEmpty else { return }
+        if let index = clockActiveIndex {
+            follow(to: index, animated: false)
+        }
+        withAnimation(.easeOut(duration: 0.16)) {
+            isInitiallyPositioned = true
+        }
     }
 
     private func resumeFollowing() {
         autoScrollEnabled = true
         guard let index = clockActiveIndex else { return }
         follow(to: index)
-    }
-
-    private func centerInitialLine() {
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard autoScrollEnabled, let index = clockActiveIndex else { return }
-            follow(to: index)
-        }
     }
 
     private var boundaryTaskKey: String {
@@ -334,10 +366,13 @@ extension LyricsView {
                 clockActiveIndex = index
             }
             guard let nextStart = app.lyrics.nextLineStart(after: time) else { return }
-            let rate = max(0.25, lyricRenderClock.currentRate)
-            let delay = max(0.015, min((nextStart - time) / rate, 0.35))
+            let delay = max(0.015, min(nextStart - time, 0.35))
             try? await Task.sleep(for: .seconds(delay))
         }
+    }
+
+    static func seekTargetTime(lineStartMs: Double, offset: Double) -> Double {
+        max(0, lineStartMs / 1000 - offset)
     }
 
     private func seekToLine(_ index: Int) {
@@ -346,17 +381,21 @@ extension LyricsView {
         if let current = clockActiveIndex, index != current {
             scrollDirection = index >= current ? 1 : -1
         }
-        let recorded = startMs / 1000
-        let effectiveOffset = app.lyrics.timeOffsetSeconds + app.serverConfig.effectiveLyricsDefaultOffset
-        let target = (recorded - effectiveOffset - leadSeconds) / app.lyrics.timeRate
-        app.player.endScrub(at: max(0, target))
+        let target = Self.seekTargetTime(
+            lineStartMs: startMs,
+            offset: app.serverConfig.effectiveLyricsDefaultOffset
+        )
+        app.player.endScrub(at: target)
         synchronizeRenderClock()
+        let alreadyActive = clockActiveIndex == index
         seekGuardIndex = index
         seekGuardUntil = Date.now.addingTimeInterval(1)
         clockActiveIndex = index
         clockSyncGeneration &+= 1
         autoScrollEnabled = true
-        follow(to: index)
+        if alreadyActive {
+            follow(to: index)
+        }
     }
 
     private static func edgeInset(for viewportHeight: CGFloat) -> CGFloat {
@@ -385,24 +424,28 @@ extension LyricsView {
         let playing = app.player.isPlaying && !app.player.isBuffering && !app.player.isLoading
         lyricRenderClock.synchronize(
             time: effectivePlaybackTime,
-            isPlaying: playing,
-            rate: app.lyrics.timeRate
+            isPlaying: playing
         )
     }
 
-    private func refreshClockAndIndex() {
+    private func refreshClockAndIndex(restartScheduler: Bool = false) {
         synchronizeRenderClock()
+        if restartScheduler {
+            clockSyncGeneration &+= 1
+        }
         let time = lyricRenderClock.currentTime
         guard !app.player.isBuffering, !app.player.isLoading else {
             return
         }
         let index = app.lyrics.activeLineIndex(at: time)
-        if let guardIndex = seekGuardIndex,
-           Date.now < seekGuardUntil, index != guardIndex { return }
-        seekGuardIndex = nil
+        if let guardIndex = seekGuardIndex {
+            if Date.now < seekGuardUntil, app.player.isSeekInFlight || index != guardIndex {
+                return
+            }
+            seekGuardIndex = nil
+        }
         if index != clockActiveIndex {
             clockActiveIndex = index
         }
-        clockSyncGeneration &+= 1
     }
 }

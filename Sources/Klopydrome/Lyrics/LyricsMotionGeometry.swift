@@ -2,7 +2,7 @@ import SwiftUI
 import NavidromeClient
 
 enum LyricsMotionGeometry {
-    static let rippleReach = 8
+    static let rippleReach = 5
 
     static func rippleDelay(distance: Int) -> Double {
         let absDist = min(abs(distance), rippleReach)

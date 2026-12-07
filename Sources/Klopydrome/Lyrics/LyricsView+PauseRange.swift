@@ -19,6 +19,11 @@ extension LyricsView {
         return wordEnd
     }
 
+    func hasFollowingLyric(after index: Int) -> Bool {
+        app.lyrics.syncedLines.indices.dropFirst(index + 1)
+            .contains { !isPause(app.lyrics.syncedLines[$0]) }
+    }
+
     private func nextLyricStart(after index: Int) -> Double? {
         app.lyrics.syncedLines.indices.dropFirst(index + 1)
             .first { !isPause(app.lyrics.syncedLines[$0]) && app.lyrics.syncedLines[$0].start != nil }
@@ -36,18 +41,16 @@ extension LyricsView {
 
 struct LyricsClockSynchronizer: View {
     @Environment(AppState.self) private var app
-    let onSync: () -> Void
+    let onSync: (Bool) -> Void
 
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
-            .onChange(of: app.player.currentTime) { _, _ in onSync() }
-            .onChange(of: app.player.isPlaying) { _, _ in onSync() }
-            .onChange(of: app.player.isBuffering) { _, _ in onSync() }
-            .onChange(of: app.player.isLoading) { _, _ in onSync() }
-            .onChange(of: app.lyrics.timeRate) { _, _ in onSync() }
-            .onChange(of: app.lyrics.timeOffsetSeconds) { _, _ in onSync() }
-            .onChange(of: app.serverConfig.lyricsDefaultOffset) { _, _ in onSync() }
+            .onChange(of: app.player.currentTime) { _, _ in onSync(false) }
+            .onChange(of: app.player.isPlaying) { _, _ in onSync(true) }
+            .onChange(of: app.player.isBuffering) { _, _ in onSync(true) }
+            .onChange(of: app.player.isLoading) { _, _ in onSync(true) }
+            .onChange(of: app.serverConfig.lyricsDefaultOffset) { _, _ in onSync(true) }
     }
 }

@@ -31,49 +31,6 @@ final class LyricsStore {
     var isLoading = false
     var loadedForSongID: String?
 
-    private static let timeOffsetKey = "lyricTimeOffsets"
-    private static let timeRateKey = "lyricTimeRates"
-    @ObservationIgnored private var storageScope: String?
-    @ObservationIgnored private var isLoadingPreferences = false
-
-    private var activeTimeOffsetKey: String {
-        guard let storageScope, !storageScope.isEmpty else { return Self.timeOffsetKey }
-        return "\(Self.timeOffsetKey).\(storageScope)"
-    }
-
-    private var activeTimeRateKey: String {
-        guard let storageScope, !storageScope.isEmpty else { return Self.timeRateKey }
-        return "\(Self.timeRateKey).\(storageScope)"
-    }
-
-    var timeOffsets: [String: Double] = [:] {
-        didSet {
-            guard !isLoadingPreferences else { return }
-            UserDefaults.standard.set(timeOffsets, forKey: activeTimeOffsetKey)
-        }
-    }
-
-    var timeOffsetSeconds: Double {
-        get { loadedForSongID.flatMap { timeOffsets[$0] } ?? 0 }
-        set { if let id = loadedForSongID { timeOffsets[id] = newValue } }
-    }
-
-    var timeRates: [String: Double] = [:] {
-        didSet {
-            guard !isLoadingPreferences else { return }
-            UserDefaults.standard.set(timeRates, forKey: activeTimeRateKey)
-        }
-    }
-
-    var timeRate: Double {
-        get { loadedForSongID.flatMap { timeRates[$0] } ?? 1.0 }
-        set { if let id = loadedForSongID { timeRates[id] = newValue } }
-    }
-
-    init() {
-        loadTimingPreferences()
-    }
-
     static func shouldApplyLoadResult(
         requestedSongID: String,
         loadedForSongID: String?,
@@ -102,6 +59,7 @@ final class LyricsStore {
         let hasCachedData = await hydrateFromDiskCache(songID: song.id, cache: cache)
 
         guard let client else {
+            rollbackLoadedSongIDIfNeeded(songID: song.id, hasCachedData: hasCachedData)
             isLoading = false
             return
         }
@@ -114,8 +72,24 @@ final class LyricsStore {
             if loadedForSongID == song.id { isLoading = false }
         }
 
-        guard let result = await Self.fetchLyricsFromServer(song: song, client: client) else { return }
-        await applyServerLyrics(result, songID: song.id, hasCachedData: hasCachedData, cache: cache)
+        switch await Self.fetchLyricsFromServerResult(song: song, client: client) {
+        case .loaded(let result):
+            guard !Task.isCancelled else {
+                rollbackLoadedSongIDIfNeeded(songID: song.id, hasCachedData: hasCachedData)
+                return
+            }
+            if let result {
+                await applyServerLyrics(result, songID: song.id, hasCachedData: hasCachedData, cache: cache)
+            }
+        case .failed:
+            rollbackLoadedSongIDIfNeeded(songID: song.id, hasCachedData: hasCachedData)
+        }
+    }
+
+    private func rollbackLoadedSongIDIfNeeded(songID: String, hasCachedData: Bool) {
+        if !hasCachedData, loadedForSongID == songID {
+            loadedForSongID = nil
+        }
     }
 
     private func hydrateFromDiskCache(songID: String, cache: CacheManager?) async -> Bool {
@@ -164,10 +138,25 @@ final class LyricsStore {
         }
     }
 
+    private enum ServerFetchOutcome {
+        case loaded(CachedLyrics?)
+        case failed
+    }
+
     static func fetchLyricsFromServer(
         song: SubsonicSong,
         client: SubsonicClient
     ) async -> CachedLyrics? {
+        if case .loaded(let lyrics) = await fetchLyricsFromServerResult(song: song, client: client) {
+            return lyrics
+        }
+        return nil
+    }
+
+    private static func fetchLyricsFromServerResult(
+        song: SubsonicSong,
+        client: SubsonicClient
+    ) async -> ServerFetchOutcome {
         let entries = try? await client.getLyricsBySongId(id: song.id)
 
         let mainEntries = entries?.filter { $0.kind == nil || $0.kind == "main" } ?? []
@@ -179,26 +168,29 @@ final class LyricsStore {
            let lines = entry.line, !lines.isEmpty {
             let synced = apply(offset: entry.offset, to: lines)
             let words = wordsByLine(from: entry, offset: entry.offset, lineCount: lines.count)
-            return CachedLyrics(syncedLines: synced, wordsByLine: words, plainText: nil)
+            return .loaded(CachedLyrics(syncedLines: synced, wordsByLine: words, plainText: nil))
         }
 
         if let text = plainText(from: mainEntries.isEmpty ? entries : mainEntries), !text.isEmpty {
-            return CachedLyrics(syncedLines: [], wordsByLine: [:], plainText: text)
+            return .loaded(CachedLyrics(syncedLines: [], wordsByLine: [:], plainText: text))
         }
 
-        let fallback = try? await client.getLyrics(
-            artist: song.artist ?? "",
-            title: song.title ?? ""
-        )
-        if let text = fallback?.value, !text.isEmpty {
-            let timed = LrcTextParser.parse(text)
-            if !timed.isEmpty {
-                return CachedLyrics(syncedLines: timed, wordsByLine: [:], plainText: nil)
-            } else {
-                return CachedLyrics(syncedLines: [], wordsByLine: [:], plainText: text)
+        do {
+            let fallback = try await client.getLyrics(
+                artist: song.artist ?? "",
+                title: song.title ?? ""
+            )
+            if let text = fallback?.value, !text.isEmpty {
+                let timed = LrcTextParser.parse(text)
+                if !timed.isEmpty {
+                    return .loaded(CachedLyrics(syncedLines: timed, wordsByLine: [:], plainText: nil))
+                }
+                return .loaded(CachedLyrics(syncedLines: [], wordsByLine: [:], plainText: text))
             }
+            return .loaded(nil)
+        } catch {
+            return .failed
         }
-        return nil
     }
 
     static func isTimed(entry: LyricsEntry) -> Bool {
@@ -249,7 +241,7 @@ final class LyricsStore {
         let utf8Data = Data(lineText.utf8)
         let hasValidByteOffsets = cues.allSatisfy { cue in
             guard let bStart = cue.byteStart, let bEnd = cue.byteEnd else { return false }
-            return bStart >= 0 && bEnd <= utf8Data.count && bStart <= bEnd
+            return bStart >= 0 && bEnd < utf8Data.count && bStart <= bEnd
         }
 
         if hasValidByteOffsets && !cues.isEmpty {
@@ -272,30 +264,33 @@ final class LyricsStore {
     }
 
     nonisolated private static func sliceByteRangeWords(cues: [LyricsCue], utf8Data: Data, shift: Double) -> [SyncedWord] {
+        let sorted = cues.sorted { ($0.byteStart ?? 0) < ($1.byteStart ?? 0) }
         var words: [SyncedWord] = []
-        for cue in cues {
-            guard let startMs = cue.start else { continue }
-            let text: String
-            if let val = cue.value, !val.isEmpty {
-                text = val
-            } else if let bStart = cue.byteStart, let bEnd = cue.byteEnd,
-                      bStart >= 0, bStart <= bEnd {
-                let rangeEnd = min(bEnd + 1, utf8Data.count)
-                if bStart < rangeEnd {
-                    let sub = utf8Data[bStart..<rangeEnd]
-                    text = String(data: sub, encoding: .utf8) ?? ""
-                } else {
-                    continue
-                }
-            } else {
-                continue
+        var cursor = 0
+        for cue in sorted {
+            guard let startMs = cue.start,
+                  let bStart = cue.byteStart,
+                  let bEnd = cue.byteEnd,
+                  bStart >= 0, bStart <= bEnd, bEnd < utf8Data.count else { continue }
+            let cueStart = (startMs - shift) / 1000
+            let cueEnd = cue.end.map { ($0 - shift) / 1000 }
+            if bStart > cursor, let gap = String(data: utf8Data[cursor..<bStart], encoding: .utf8), !gap.isEmpty {
+                let gapStart = words.last?.end ?? cueStart
+                words.append(SyncedWord(text: gap, start: gapStart, end: cueStart))
             }
-            guard !text.isEmpty else { continue }
-            words.append(SyncedWord(
-                text: text,
-                start: (startMs - shift) / 1000,
-                end: cue.end.map { ($0 - shift) / 1000 }
-            ))
+            let sliceStart = max(bStart, cursor)
+            let rangeEnd = bEnd + 1
+            guard sliceStart < rangeEnd,
+                  let sliced = String(data: utf8Data[sliceStart..<rangeEnd], encoding: .utf8),
+                  !sliced.isEmpty else { continue }
+            words.append(SyncedWord(text: sliced, start: cueStart, end: cueEnd))
+            cursor = rangeEnd
+        }
+        if cursor < utf8Data.count,
+           let trailing = String(data: utf8Data[cursor..<utf8Data.count], encoding: .utf8),
+           !trailing.isEmpty {
+            let tailStart = words.last?.end ?? words.last?.start ?? 0
+            words.append(SyncedWord(text: trailing, start: tailStart, end: nil))
         }
         return words
     }
@@ -337,6 +332,7 @@ extension LyricsStore {
             guard let start = line.start else { return nil }
             return (idx, start)
         }
+        timedLineIndex.sort { $0.start < $1.start }
         hasInlineMarkers = syncedLines.contains { ($0.value ?? "").contains("<") }
     }
 
@@ -382,34 +378,5 @@ extension LyricsStore {
         plainText = nil
         loadedForSongID = nil
         isLoading = false
-    }
-}
-
-extension LyricsStore {
-    func configureStorageScope(_ scope: String?) {
-        let normalized = scope?.isEmpty == false ? scope : nil
-        guard storageScope != normalized else { return }
-        storageScope = normalized
-        loadTimingPreferences()
-    }
-
-    func loadTimingPreferences() {
-        isLoadingPreferences = true
-        defer { isLoadingPreferences = false }
-        let defaults = UserDefaults.standard
-        if let scoped = defaults.dictionary(forKey: activeTimeOffsetKey) as? [String: Double] {
-            timeOffsets = scoped
-        } else if storageScope == nil {
-            timeOffsets = defaults.dictionary(forKey: Self.timeOffsetKey) as? [String: Double] ?? [:]
-        } else {
-            timeOffsets = [:]
-        }
-        if let scoped = defaults.dictionary(forKey: activeTimeRateKey) as? [String: Double] {
-            timeRates = scoped
-        } else if storageScope == nil {
-            timeRates = defaults.dictionary(forKey: Self.timeRateKey) as? [String: Double] ?? [:]
-        } else {
-            timeRates = [:]
-        }
     }
 }
