@@ -16,7 +16,16 @@ enum M4AMetadataWriter {
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let writer = try AVAssetWriter(outputURL: tempURL, fileType: .m4a)
-        writer.metadata = buildITunesMetadataItems(from: metadata)
+        var items = buildITunesMetadataItems(from: metadata)
+        if metadata.coverArtData == nil || metadata.coverArtData?.isEmpty == true,
+           let existing = try? await asset.load(.metadata) {
+            let artworkItems = AVMetadataItem.metadataItems(
+                from: existing,
+                filteredByIdentifier: .commonIdentifierArtwork
+            )
+            items.append(contentsOf: artworkItems)
+        }
+        writer.metadata = items
 
         let writerInput = AVAssetWriterInput(
             mediaType: .audio,
@@ -37,10 +46,10 @@ enum M4AMetadataWriter {
         }
         writer.startSession(atSourceTime: .zero)
 
-        try await pipeAudioData(from: readerOutput, to: writerInput, reader: reader)
+        try await pipeAudioData(from: readerOutput, to: writerInput, reader: reader, writer: writer)
         await writer.finishWriting()
-        guard writer.status == .completed else {
-            throw writer.error ?? CocoaError(.fileWriteUnknown)
+        guard writer.status == .completed, reader.status == .completed else {
+            throw writer.error ?? reader.error ?? CocoaError(.fileWriteUnknown)
         }
         _ = try FileManager.default.replaceItemAt(url, withItemAt: tempURL)
     }
@@ -49,32 +58,63 @@ enum M4AMetadataWriter {
         let readerOutput: AVAssetReaderTrackOutput
         let writerInput: AVAssetWriterInput
         let reader: AVAssetReader
+        let writer: AVAssetWriter
+        var finished = false
 
-        init(readerOutput: AVAssetReaderTrackOutput, writerInput: AVAssetWriterInput, reader: AVAssetReader) {
+        init(
+            readerOutput: AVAssetReaderTrackOutput,
+            writerInput: AVAssetWriterInput,
+            reader: AVAssetReader,
+            writer: AVAssetWriter
+        ) {
             self.readerOutput = readerOutput
             self.writerInput = writerInput
             self.reader = reader
+            self.writer = writer
         }
     }
 
     private static func pipeAudioData(
         from readerOutput: AVAssetReaderTrackOutput,
         to writerInput: AVAssetWriterInput,
-        reader: AVAssetReader
+        reader: AVAssetReader,
+        writer: AVAssetWriter
     ) async throws {
-        let ctx = PipeContext(readerOutput: readerOutput, writerInput: writerInput, reader: reader)
+        let ctx = PipeContext(readerOutput: readerOutput, writerInput: writerInput, reader: reader, writer: writer)
         let queue = DispatchQueue(label: "app.klopydrome.m4a-tagger")
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             ctx.writerInput.requestMediaDataWhenReady(on: queue) {
+                guard !ctx.finished else { return }
                 while ctx.writerInput.isReadyForMoreMediaData {
                     if let sampleBuffer = ctx.readerOutput.copyNextSampleBuffer() {
-                        ctx.writerInput.append(sampleBuffer)
+                        if !ctx.writerInput.append(sampleBuffer) {
+                            ctx.finished = true
+                            let writeError = ctx.writer.error ?? CocoaError(.fileWriteUnknown)
+                            ctx.writerInput.markAsFinished()
+                            ctx.reader.cancelReading()
+                            continuation.resume(throwing: writeError)
+                            return
+                        }
                     } else {
+                        ctx.finished = true
+                        let status = ctx.reader.status
+                        let readError = ctx.reader.error
                         ctx.writerInput.markAsFinished()
-                        ctx.reader.cancelReading()
-                        continuation.resume()
-                        break
+                        if status == .completed {
+                            continuation.resume()
+                        } else {
+                            ctx.reader.cancelReading()
+                            continuation.resume(throwing: readError ?? CocoaError(.fileReadUnknown))
+                        }
+                        return
                     }
+                }
+                if ctx.writer.status == .failed || ctx.writer.status == .cancelled {
+                    ctx.finished = true
+                    let writeError = ctx.writer.error ?? CocoaError(.fileWriteUnknown)
+                    ctx.writerInput.markAsFinished()
+                    ctx.reader.cancelReading()
+                    continuation.resume(throwing: writeError)
                 }
             }
         }

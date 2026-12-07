@@ -178,6 +178,77 @@ final class TrackFileExportTests: XCTestCase {
         XCTAssertEqual(decoded, payload)
     }
 
+    @MainActor
+    func testWindowResizeZoneBlocksEdgesAndCornersOnResizableWindow() {
+        let size = NSSize(width: 280, height: 600)
+
+        XCTAssertTrue(TrackDragCoordinator.isInWindowResizeZone(NSPoint(x: 4, y: 300), windowSize: size, isResizable: true))
+        XCTAssertTrue(TrackDragCoordinator.isInWindowResizeZone(NSPoint(x: 276, y: 300), windowSize: size, isResizable: true))
+        XCTAssertTrue(TrackDragCoordinator.isInWindowResizeZone(NSPoint(x: 140, y: 6), windowSize: size, isResizable: true))
+        XCTAssertTrue(TrackDragCoordinator.isInWindowResizeZone(NSPoint(x: 140, y: 595), windowSize: size, isResizable: true))
+        XCTAssertTrue(TrackDragCoordinator.isInWindowResizeZone(NSPoint(x: 14, y: 14), windowSize: size, isResizable: true))
+        XCTAssertTrue(TrackDragCoordinator.isInWindowResizeZone(NSPoint(x: 266, y: 586), windowSize: size, isResizable: true))
+        XCTAssertTrue(TrackDragCoordinator.isInWindowResizeZone(NSPoint(x: -2, y: 200), windowSize: size, isResizable: true))
+
+        XCTAssertFalse(TrackDragCoordinator.isInWindowResizeZone(NSPoint(x: 14, y: 100), windowSize: size, isResizable: true))
+        XCTAssertFalse(TrackDragCoordinator.isInWindowResizeZone(NSPoint(x: 140, y: 300), windowSize: size, isResizable: true))
+        XCTAssertFalse(TrackDragCoordinator.isInWindowResizeZone(NSPoint(x: 2, y: 2), windowSize: size, isResizable: false))
+    }
+
+    @MainActor
+    func testTrackDropDestinationAcceptsFilePromiseAndPasteboardItemPayloads() throws {
+        let info = TrackDragPayload.ExportInfo(
+            suggestedFilename: "Artist Alpha - Track 1.flac",
+            canExport: true,
+            suffix: "flac"
+        )
+        let promisePayload = TrackDragPayload.queueItem(index: 1, songID: "s-promise", exportInfo: info)
+        let promiseProvider = TrackFilePromiseProvider(
+            payload: promisePayload,
+            suggestedFilename: info.suggestedFilename
+        )
+
+        let dropView = TrackDropDestinationView(frame: NSRect(x: 0, y: 0, width: 240, height: 48))
+        XCTAssertNil(dropView.hitTest(NSPoint(x: 20, y: 20)))
+
+        var targetedTransitions: [Bool] = []
+        var droppedPayloads: [TrackDragPayload] = []
+        dropView.onTargetedChange = { targetedTransitions.append($0) }
+        dropView.onDrop = { payload in
+            droppedPayloads.append(payload)
+            return true
+        }
+
+        let promisePasteboard = NSPasteboard.withUniqueName()
+        defer { promisePasteboard.releaseGlobally() }
+        promisePasteboard.clearContents()
+        promisePasteboard.writeObjects([promiseProvider])
+        let promiseDrag = MockDraggingInfo(pasteboard: promisePasteboard, operationMask: [.move, .copy])
+
+        XCTAssertEqual(dropView.draggingEntered(promiseDrag), .move)
+        XCTAssertTrue(dropView.prepareForDragOperation(promiseDrag))
+        XCTAssertTrue(dropView.performDragOperation(promiseDrag))
+        XCTAssertEqual(droppedPayloads, [promisePayload])
+        XCTAssertEqual(targetedTransitions, [true, false])
+
+        let itemPayload = TrackDragPayload.queueItem(index: 2, songID: "s-cached", exportInfo: info)
+        let item = NSPasteboardItem()
+        item.setData(try JSONEncoder().encode(itemPayload), forType: TrackDropDestinationView.pasteboardType)
+        let itemPasteboard = NSPasteboard.withUniqueName()
+        defer { itemPasteboard.releaseGlobally() }
+        itemPasteboard.clearContents()
+        itemPasteboard.writeObjects([item])
+        let itemDrag = MockDraggingInfo(pasteboard: itemPasteboard, operationMask: .copy)
+
+        XCTAssertEqual(dropView.draggingEntered(itemDrag), .copy)
+        XCTAssertTrue(dropView.performDragOperation(itemDrag))
+        XCTAssertEqual(droppedPayloads, [promisePayload, itemPayload])
+
+        dropView.isDropEnabled = false
+        XCTAssertEqual(dropView.draggingEntered(itemDrag), [])
+        XCTAssertFalse(dropView.performDragOperation(itemDrag))
+    }
+
     private func makeValidFLACData(size: Int) -> Data {
         var bytes = [UInt8](repeating: 0xAA, count: max(size, 4096))
         bytes[0] = 0x66
@@ -186,4 +257,39 @@ final class TrackFileExportTests: XCTestCase {
         bytes[3] = 0x43
         return Data(bytes)
     }
+}
+
+private final class MockDraggingInfo: NSObject, NSDraggingInfo {
+    let pasteboard: NSPasteboard
+    let operationMask: NSDragOperation
+
+    init(pasteboard: NSPasteboard, operationMask: NSDragOperation) {
+        self.pasteboard = pasteboard
+        self.operationMask = operationMask
+    }
+
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { operationMask }
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingPasteboard: NSPasteboard { pasteboard }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+
+    func enumerateDraggingItems(
+        options enumOpts: NSDraggingItemEnumerationOptions,
+        for view: NSView?,
+        classes classArray: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+        using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
+
+    func resetSpringLoading() {}
 }

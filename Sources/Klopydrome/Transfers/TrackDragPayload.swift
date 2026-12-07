@@ -33,6 +33,7 @@ public struct TrackDragPayload: Codable, Hashable, Sendable, Transferable {
         case album(String)
         case queueItem(index: Int, songID: String)
         case playlistTrack(playlistID: String, index: Int, songID: String)
+        case playlistTracks(playlistID: String, indices: [Int], songIDs: [String])
     }
 
     public let kind: Kind

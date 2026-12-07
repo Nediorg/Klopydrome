@@ -36,9 +36,11 @@ struct DownloadsPopoverView: View {
             if app.nav.selectedPlaylist != nil {
                 Button("Download Playlist".localized) { app.cacheCurrentPlaylist() }
                     .buttonStyle(.borderless)
+                    .disabled(!app.allowsNetworkRequests)
             } else {
                 Button("Download Album".localized) { app.cacheCurrentAlbum() }
                     .buttonStyle(.borderless)
+                    .disabled(!app.allowsNetworkRequests || app.player.currentSong?.albumId == nil)
             }
         }
         .padding(.horizontal, 4)

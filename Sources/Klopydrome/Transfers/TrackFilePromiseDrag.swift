@@ -4,7 +4,7 @@ import NavidromeClient
 import SwiftUI
 import UniformTypeIdentifiers
 
-final class TrackFilePromiseDelegate: NSObject, NSFilePromiseProviderDelegate {
+private final class TrackFilePromiseDelegate: NSObject, NSFilePromiseProviderDelegate {
     private static let workQueue: OperationQueue = {
         let queue = OperationQueue()
         queue.name = "app.klopydrome.drag-file-promise"
@@ -133,19 +133,51 @@ final class TrackDragCoordinator: NSObject, NSDraggingSource {
         }
     }
 
+    static func isInWindowResizeZone(_ point: NSPoint, windowSize: NSSize, isResizable: Bool) -> Bool {
+        guard isResizable, windowSize.width > 0, windowSize.height > 0 else { return false }
+        let edgeMargin: CGFloat = 10
+        let cornerMargin: CGFloat = 16
+        let nearLeft = point.x <= edgeMargin
+        let nearRight = point.x >= windowSize.width - edgeMargin
+        let nearBottom = point.y <= edgeMargin
+        let nearTop = point.y >= windowSize.height - edgeMargin
+        if nearLeft || nearRight || nearBottom || nearTop {
+            return true
+        }
+        let inHorizontalCorner = point.x <= cornerMargin || point.x >= windowSize.width - cornerMargin
+        let inVerticalCorner = point.y <= cornerMargin || point.y >= windowSize.height - cornerMargin
+        return inHorizontalCorner && inVerticalCorner
+    }
+
     private func handleMouseDown(_ event: NSEvent) {
         pending = nil
-        guard let window = event.window else { return }
-        if let hit = window.contentView?.hitTest(event.locationInWindow),
-           hit is NSButton || hit is NSTextField || hit is NSSlider || hit is NSSegmentedControl {
+        guard let window = event.window,
+              !window.inLiveResize,
+              !(window === MiniPlayerPanelController.shared.panel
+                && MiniPlayerPanelController.shared.isAnimatingDetailTransition),
+              !Self.isInWindowResizeZone(
+                  event.locationInWindow,
+                  windowSize: window.frame.size,
+                  isResizable: window.styleMask.contains(.resizable)
+              ) else {
             return
         }
-        guard let anchor = findAnchor(at: event.locationInWindow, in: window) else { return }
+        let hit = window.contentView?.hitTest(event.locationInWindow)
+        if let hit, hit is NSControl || hit is NSTextView {
+            return
+        }
+        guard let anchor = findAnchor(at: event.locationInWindow, in: window, hitView: hit) else { return }
         pending = (anchor, event, event.locationInWindow)
     }
 
     private func handleMouseDragged(_ event: NSEvent) -> NSEvent? {
         guard let state = pending else { return event }
+        guard let window = state.anchor.window,
+              event.window === window,
+              !window.inLiveResize else {
+            pending = nil
+            return event
+        }
         let dx = event.locationInWindow.x - state.startPoint.x
         let dy = event.locationInWindow.y - state.startPoint.y
         guard hypot(dx, dy) >= 5 else { return event }
@@ -155,14 +187,25 @@ final class TrackDragCoordinator: NSObject, NSDraggingSource {
         return nil
     }
 
-    private func findAnchor(at windowPoint: NSPoint, in window: NSWindow) -> TrackDragAnchorView? {
+    private func findAnchor(
+        at windowPoint: NSPoint,
+        in window: NSWindow,
+        hitView: NSView?
+    ) -> TrackDragAnchorView? {
         var best: TrackDragAnchorView?
         for anchor in anchors.allObjects {
             guard anchor.window === window,
                   anchor.isDragEnabled,
                   !anchor.isHiddenOrHasHiddenAncestor else { continue }
+            if let hitView, !anchor.isDescendant(of: hitView) {
+                continue
+            }
             let local = anchor.convert(windowPoint, from: nil)
-            if anchor.bounds.contains(local) {
+            if anchor.bounds.contains(local) && anchor.visibleRect.contains(local) {
+                if let makeItemAtPoint = anchor.makeItemAtPoint,
+                   makeItemAtPoint(local, anchor.bounds.height) == nil {
+                    continue
+                }
                 best = anchor
             }
         }
@@ -170,7 +213,17 @@ final class TrackDragCoordinator: NSObject, NSDraggingSource {
     }
 
     private func startDrag(from anchor: TrackDragAnchorView, downEvent: NSEvent) {
-        guard let payload = anchor.makePayload?() else { return }
+        let resolvedItem: (label: String, payload: TrackDragPayload)? = {
+            if let makeItemAtPoint = anchor.makeItemAtPoint {
+                let local = anchor.convert(downEvent.locationInWindow, from: nil)
+                return makeItemAtPoint(local, anchor.bounds.height)
+            }
+            guard let payload = anchor.makePayload?() else { return nil }
+            let label = anchor.makeLabel?() ?? payload.exportInfo?.suggestedFilename ?? ""
+            return (label, payload)
+        }()
+        guard let resolvedItem else { return }
+        let payload = resolvedItem.payload
         let writer: any NSPasteboardWriting
         if payload.canExportSingleFile,
            let songID = payload.singleSongID,
@@ -194,7 +247,7 @@ final class TrackDragCoordinator: NSObject, NSDraggingSource {
             writer = item
         }
 
-        let label = anchor.makeLabel?() ?? payload.exportInfo?.suggestedFilename ?? ""
+        let label = resolvedItem.label
         let image = Self.makeDragPillImage(title: label)
         let localPoint = anchor.convert(downEvent.locationInWindow, from: nil)
         let frame = NSRect(
@@ -251,6 +304,17 @@ final class TrackDragAnchorView: NSView {
     var isDragEnabled = true
     var makePayload: (() -> TrackDragPayload)?
     var makeLabel: (() -> String)?
+    var makeItemAtPoint: ((NSPoint, CGFloat) -> (label: String, payload: TrackDragPayload)?)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        clipsToBounds = true
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
@@ -270,6 +334,7 @@ private struct TrackDragAnchorRepresentable: NSViewRepresentable {
     let isEnabled: Bool
     let makeLabel: () -> String
     let makePayload: () -> TrackDragPayload
+    var makeItemAtPoint: ((NSPoint, CGFloat) -> (label: String, payload: TrackDragPayload)?)? = nil
 
     func makeNSView(context: Context) -> TrackDragAnchorView {
         let view = TrackDragAnchorView()
@@ -281,6 +346,7 @@ private struct TrackDragAnchorRepresentable: NSViewRepresentable {
         nsView.isDragEnabled = isEnabled
         nsView.makeLabel = makeLabel
         nsView.makePayload = makePayload
+        nsView.makeItemAtPoint = makeItemAtPoint
     }
 }
 
@@ -295,6 +361,20 @@ extension View {
                 isEnabled: isEnabled,
                 makeLabel: label,
                 makePayload: payload
+            )
+        )
+    }
+
+    func trackDraggable(
+        isEnabled: Bool = true,
+        itemAtPoint: @escaping (NSPoint, CGFloat) -> (label: String, payload: TrackDragPayload)?
+    ) -> some View {
+        background(
+            TrackDragAnchorRepresentable(
+                isEnabled: isEnabled,
+                makeLabel: { "" },
+                makePayload: { .songs([]) },
+                makeItemAtPoint: itemAtPoint
             )
         )
     }

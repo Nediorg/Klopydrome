@@ -6,12 +6,12 @@ enum AudioMetadataWriter {
         let header = readHeaderBytes(at: fileURL, count: 12)
         let ext = fileURL.pathExtension.lowercased()
 
-        if isMP3(header: header, ext: ext) {
-            try ID3v2TagWriter.write(metadata, toMP3At: fileURL)
+        if isFLAC(header: header, ext: ext) {
+            try FLACTagWriter.write(metadata, toFLACAt: fileURL)
         } else if isM4A(header: header, ext: ext) {
             try await M4AMetadataWriter.write(metadata, toM4AAt: fileURL)
-        } else if isFLAC(header: header, ext: ext) {
-            try FLACTagWriter.write(metadata, toFLACAt: fileURL)
+        } else if isMP3(header: header, ext: ext) {
+            try ID3v2TagWriter.write(metadata, toMP3At: fileURL)
         }
     }
 
@@ -19,17 +19,29 @@ enum AudioMetadataWriter {
         if header.count >= 3 && header[0] == 0x49 && header[1] == 0x44 && header[2] == 0x33 {
             return true
         }
-        if header.count >= 2 && header[0] == 0xFF && (header[1] & 0xE0) == 0xE0 {
+        // Distinguish MPEG audio frame sync (layer bits != 00) from ADTS AAC sync (layer bits == 00).
+        if header.count >= 2 && header[0] == 0xFF && (header[1] & 0xE0) == 0xE0 && (header[1] & 0x06) != 0 {
             return true
         }
-        return ext == "mp3"
+        guard ext == "mp3" else { return false }
+        return !hasKnownNonMP3Header(header)
+    }
+
+    private static func hasKnownNonMP3Header(_ h: [UInt8]) -> Bool {
+        guard h.count >= 4 else { return false }
+        let ogg = h[0] == 0x4F && h[1] == 0x67 && h[2] == 0x67 && h[3] == 0x53
+        let riff = h[0] == 0x52 && h[1] == 0x49 && h[2] == 0x46 && h[3] == 0x46
+        let form = h[0] == 0x46 && h[1] == 0x4F && h[2] == 0x52 && h[3] == 0x4D
+        let flac = h[0] == 0x66 && h[1] == 0x4C && h[2] == 0x61 && h[3] == 0x43
+        let ftyp = h.count >= 8 && h[4] == 0x66 && h[5] == 0x74 && h[6] == 0x79 && h[7] == 0x70
+        return ogg || riff || form || flac || ftyp
     }
 
     private static func isM4A(header: [UInt8], ext: String) -> Bool {
         if header.count >= 8 && header[4] == 0x66 && header[5] == 0x74 && header[6] == 0x79 && header[7] == 0x70 {
             return true
         }
-        return ext == "m4a" || ext == "mp4" || ext == "aac"
+        return header.count < 8 && (ext == "m4a" || ext == "mp4")
     }
 
     private static func isFLAC(header: [UInt8], ext: String) -> Bool {

@@ -163,6 +163,48 @@ final class TrackMetadataInjectionTests: XCTestCase {
         XCTAssertEqual(data.prefix(3), Data([0x49, 0x44, 0x33]))
     }
 
+    func testFLACTagWriterHandlesZeroLengthPaddingBlockWithoutCorruptingAudio() throws {
+        let flacURL = tempDirectory.appendingPathComponent("zero_padding.flac")
+        let audioPayload = Data(repeating: 0xCC, count: 256)
+        var raw = Data([0x66, 0x4C, 0x61, 0x43])
+        // STREAMINFO (not last, len = 34)
+        raw.append(contentsOf: [0x00, 0x00, 0x00, 0x22])
+        raw.append(Data(repeating: 0x11, count: 34))
+        // Zero-length PADDING block (type 1, isLast = true, len = 0)
+        raw.append(contentsOf: [0x81, 0x00, 0x00, 0x00])
+        raw.append(audioPayload)
+        try raw.write(to: flacURL)
+
+        let metadata = AudioTagMetadata(title: "Zero Padding Track", artist: "Tester")
+        try FLACTagWriter.write(metadata, toFLACAt: flacURL)
+
+        let tagged = try Data(contentsOf: flacURL)
+        XCTAssertEqual(tagged.suffix(audioPayload.count), audioPayload)
+        XCTAssertTrue(tagged.range(of: Data("TITLE=Zero Padding Track".utf8)) != nil)
+    }
+
+    func testID3v2TagWriterRejectsCorruptHeaderExceedingFileSize() throws {
+        let mp3URL = tempDirectory.appendingPathComponent("corrupt_id3.mp3")
+        // ID3v2.3 claiming huge synchsafe body size larger than actual file
+        var raw = Data([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00])
+        raw.append(Data(repeating: 0xAA, count: 64))
+        try raw.write(to: mp3URL)
+
+        XCTAssertThrowsError(try ID3v2TagWriter.write(AudioTagMetadata(title: "X"), toMP3At: mp3URL))
+        XCTAssertEqual(try Data(contentsOf: mp3URL), raw)
+    }
+
+    func testAudioMetadataWriterDoesNotTreatADTSAACAsMP3() async throws {
+        let aacURL = tempDirectory.appendingPathComponent("raw.aac")
+        // ADTS header: 0xFF 0xF1 (layer bits == 00)
+        let raw = Data([0xFF, 0xF1, 0x50, 0x80, 0x02, 0x1F, 0xFC] + [UInt8](repeating: 0x22, count: 64))
+        try raw.write(to: aacURL)
+
+        _ = try? await AudioMetadataWriter.inject(AudioTagMetadata(title: "AAC"), into: aacURL)
+        let after = try Data(contentsOf: aacURL)
+        XCTAssertNotEqual(after.prefix(3), Data([0x49, 0x44, 0x33]))
+    }
+
     private func makeSyntheticMP3Data(frameCount: Int) -> Data {
         var data = Data()
         for _ in 0..<frameCount {

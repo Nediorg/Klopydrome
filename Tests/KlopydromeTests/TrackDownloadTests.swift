@@ -303,4 +303,26 @@ final class TrackDownloadTests: XCTestCase {
         XCTAssertFalse(app.cancelledDownloads.contains("stale-cancel-1"))
         XCTAssertFalse(app.isDownloadCancelled(songID: "stale-cancel-1"))
     }
+
+    func testStreamToFilePreCancelledTaskThrowsCancellationWithoutHanging() async {
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let task = Task {
+            try await TrackDownload.streamToFile(
+                url: URL(string: "https://example.invalid/audio.mp3")!,
+                destination: dest,
+                isCancelled: { false },
+                onProgress: { _ in }
+            )
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation error")
+        } catch is CancellationError {
+            // Expected
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .cancelled)
+        }
+    }
 }

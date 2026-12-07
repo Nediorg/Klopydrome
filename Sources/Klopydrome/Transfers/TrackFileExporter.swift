@@ -50,6 +50,10 @@ final class TrackFileExporter: Sendable {
         self.environment.withLock { $0 = environment }
     }
 
+    func clearEnvironment() {
+        self.environment.withLock { $0 = nil }
+    }
+
     func localCachedURL(for songID: String, info: TrackDragPayload.ExportInfo) -> URL? {
         guard let env = environment.withLock({ $0 }) else { return nil }
         return cachedFileURL(for: songID, info: info, env: env)
@@ -78,11 +82,13 @@ final class TrackFileExporter: Sendable {
     ) -> URL? {
         guard let cache = env.cache else { return nil }
         let minBytes = AppState.minimumExpectedCacheBytes(duration: info.duration)
-        let suffixes = Self.candidateSuffixes(
-            songSuffix: info.suffix,
-            configuredFormat: env.configuredFormat,
-            maxBitRate: env.maxBitRate
-        )
+        let preferredFormat: String? = {
+            if let format = env.configuredFormat?.trimmingCharacters(in: .whitespacesAndNewlines), !format.isEmpty {
+                return format
+            }
+            return env.maxBitRate > 0 ? "mp3" : nil
+        }()
+        let suffixes = AppState.candidateStreamSuffixes(preferred: [preferredFormat], songSuffix: info.suffix)
         for suffix in suffixes {
             let key = CacheManager.streamKey(songId: songID, suffix: suffix)
             let url = cache.fileURL(for: .streams, key: key)
@@ -93,25 +99,6 @@ final class TrackFileExporter: Sendable {
             }
         }
         return nil
-    }
-
-    private static func candidateSuffixes(
-        songSuffix: String?,
-        configuredFormat: String?,
-        maxBitRate: Int
-    ) -> [String] {
-        var suffixes: [String] = []
-        if let format = configuredFormat?.trimmingCharacters(in: .whitespacesAndNewlines), !format.isEmpty {
-            suffixes.append(format.lowercased())
-        } else if maxBitRate > 0 {
-            suffixes.append("mp3")
-        }
-        if let songSuffix = songSuffix?.trimmingCharacters(in: .whitespacesAndNewlines), !songSuffix.isEmpty {
-            suffixes.append(songSuffix.lowercased())
-        }
-        suffixes.append(contentsOf: ["mp3", "flac", "m4a", "opus", "ogg", "wav", "aac"])
-        var seen = Set<String>()
-        return suffixes.filter { seen.insert($0).inserted }
     }
 
     static func pruneExpiredDirectories(in root: URL, olderThan maxAge: TimeInterval) {

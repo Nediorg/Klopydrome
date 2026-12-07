@@ -66,7 +66,7 @@ struct DownloadedSongRow: View {
                     : TrackDragPayload.songs(contextMenuSelection.map(\.id))
             }
         )
-        .onHover { isHovered = $0 }
+        .scrollGatedHover($isHovered)
         .contextMenu {
             SongActionItems(
                 app: app,
