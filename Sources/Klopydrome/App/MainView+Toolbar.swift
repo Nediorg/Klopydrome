@@ -119,6 +119,11 @@ struct PlayerHeaderBar: View {
         .animation(.snappy(duration: 0.2), value: app.hasDownloadContent)
         .animation(.snappy(duration: 0.2), value: app.player.isCrossfading)
         .animation(.snappy(duration: 0.2), value: app.player.lastError != nil)
+        .onChange(of: app.hasDownloadContent) { _, hasContent in
+            if !hasContent {
+                showDownloads = false
+            }
+        }
     }
 
     private var rightControls: some View {
@@ -199,14 +204,13 @@ private struct ToolbarVolumeControl: View {
     }
 }
 
-struct DownloadsToolbarButton: View {
+private struct DownloadsToolbarButton: View {
     @Environment(AppState.self) private var app
     @Binding var showDownloads: Bool
 
     var body: some View {
         Group {
             if app.hasDownloadContent {
-                let overallProgress = app.overallDownloadProgress
                 Button {
                     showDownloads.toggle()
                 } label: {
@@ -214,20 +218,7 @@ struct DownloadsToolbarButton: View {
                         Image(systemName: "square.and.arrow.down")
                             .font(.system(size: 14))
                             .foregroundStyle(showDownloads ? AMColor.accent : Color.secondary)
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(Color.secondary.opacity(0.25))
-                                if let progress = overallProgress {
-                                    Rectangle()
-                                        .fill(AMColor.accent)
-                                        .frame(width: geo.size.width * progress)
-                                }
-                            }
-                            .clipShape(Capsule())
-                        }
-                        .frame(height: 2)
-                        .opacity(overallProgress != nil ? 1 : 0)
+                        DownloadsToolbarProgressBar()
                     }
                     .frame(width: 24, height: 30)
                     .hoverFill()
@@ -244,7 +235,29 @@ struct DownloadsToolbarButton: View {
     }
 }
 
-struct VolumeEdgeButton: View {
+private struct DownloadsToolbarProgressBar: View {
+    @Environment(AppState.self) private var app
+
+    var body: some View {
+        let overallProgress = app.overallDownloadProgress
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.25))
+                if let progress = overallProgress {
+                    Rectangle()
+                        .fill(AMColor.accent)
+                        .frame(width: geo.size.width * progress)
+                }
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: 2)
+        .opacity(overallProgress != nil ? 1 : 0)
+    }
+}
+
+private struct VolumeEdgeButton: View {
     private static let hitBoxSide: CGFloat = 28
 
     let systemImage: String

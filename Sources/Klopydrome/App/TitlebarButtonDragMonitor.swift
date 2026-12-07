@@ -7,11 +7,13 @@ final class TitlebarButtonDragMonitor {
     static func install(on window: NSWindow) {
         let identifier = ObjectIdentifier(window)
         monitors[identifier]?.stop()
-        monitors[identifier] = TitlebarButtonDragMonitor(window: window)
+        monitors[identifier] = TitlebarButtonDragMonitor(window: window, identifier: identifier)
     }
 
     private weak var window: NSWindow?
+    private let identifier: ObjectIdentifier
     private var monitorToken: Any?
+    private var closeObserver: NSObjectProtocol?
     private var pendingDownEvent: NSEvent?
     private var pendingStartPoint: NSPoint = .zero
     private var didDragWindow = false
@@ -20,12 +22,26 @@ final class TitlebarButtonDragMonitor {
     private let titlebarHeight: CGFloat = 52.0
     private let resizeBorderMargin: CGFloat = 6.0
 
-    init(window: NSWindow) {
+    init(window: NSWindow, identifier: ObjectIdentifier) {
         self.window = window
+        self.identifier = identifier
         self.monitorToken = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
         ) { [weak self] event in
             self?.handleEvent(event) ?? event
+        }
+        self.closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.stop()
+                if Self.monitors[self.identifier] === self {
+                    Self.monitors.removeValue(forKey: self.identifier)
+                }
+            }
         }
     }
 
@@ -33,6 +49,10 @@ final class TitlebarButtonDragMonitor {
         if let monitorToken {
             NSEvent.removeMonitor(monitorToken)
             self.monitorToken = nil
+        }
+        if let closeObserver {
+            NotificationCenter.default.removeObserver(closeObserver)
+            self.closeObserver = nil
         }
     }
 

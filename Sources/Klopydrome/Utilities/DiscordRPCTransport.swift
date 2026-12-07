@@ -17,10 +17,10 @@ enum DiscordRPCFrame {
     static func parseHeader(_ header: Data) -> (opcode: UInt32, length: UInt32)? {
         guard header.count == 8 else { return nil }
         let opcode = header.withUnsafeBytes { raw in
-            raw.load(fromByteOffset: 0, as: UInt32.self).littleEndian
+            raw.loadUnaligned(fromByteOffset: 0, as: UInt32.self).littleEndian
         }
         let length = header.withUnsafeBytes { raw in
-            raw.load(fromByteOffset: 4, as: UInt32.self).littleEndian
+            raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self).littleEndian
         }
         return (opcode, length)
     }
@@ -93,12 +93,16 @@ enum DiscordRPCTransport {
 
     static func setActivity(_ activity: DiscordRichPresenceActivity, applicationID: String) {
         queue.async {
-            guard connectIfNeeded(applicationID: applicationID),
-                  let payload = try? JSONEncoder().encode(
-                      DiscordRPCCommand(args: .init(pid: getpid(), activity: activity))
-                  ),
-                  let descriptor,
-                  sendFrame(opcode: frameOpcode, payload: payload, to: descriptor) else {
+            guard connectIfNeeded(applicationID: applicationID) else {
+                closeConnection()
+                return
+            }
+            guard let payload = try? JSONEncoder().encode(
+                DiscordRPCCommand(args: .init(pid: getpid(), activity: activity))
+            ),
+            let descriptor,
+            sendFrame(opcode: frameOpcode, payload: payload, to: descriptor) else {
+                lastConnectionFailure = Date()
                 closeConnection()
                 return
             }
@@ -184,13 +188,15 @@ enum DiscordRPCTransport {
             var pfd = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
             let result = Darwin.poll(&pfd, 1, 100)
             if result > 0 {
-                let dead = Int16(POLLHUP | POLLERR | POLLNVAL)
-                return pfd.revents & dead == 0 && pfd.revents & Int16(POLLIN) != 0
+                let fatal = Int16(POLLERR | POLLNVAL)
+                if pfd.revents & fatal != 0 { return false }
+                return pfd.revents & Int16(POLLIN) != 0
             }
             if result == 0 {
                 if Date() >= deadline { return false }
                 continue
             }
+            if errno == EINTR { continue }
             return false
         }
     }
@@ -221,19 +227,23 @@ enum DiscordRPCTransport {
     private static func drainIncomingFrames(from descriptor: Int32) {
         while socketHasPendingData(descriptor) {
             guard let frame = receiveFrame(from: descriptor) else {
+                lastConnectionFailure = Date()
                 closeConnection()
                 return
             }
             if frame.opcode == closeOpcode {
+                lastConnectionFailure = Date()
                 closeConnection()
                 return
             }
             if frame.opcode == pingOpcode,
                !sendFrame(opcode: pongOpcode, payload: frame.payload, to: descriptor) {
+                lastConnectionFailure = Date()
                 closeConnection()
                 return
             }
             if frame.opcode == frameOpcode, DiscordRPCFrame.isError(frame.payload) {
+                lastConnectionFailure = Date()
                 closeConnection()
                 report(.activityRejected)
                 return
@@ -325,7 +335,9 @@ extension DiscordRPCTransport {
                 destination.baseAddress?.copyMemory(from: source.baseAddress!, byteCount: pathBytes.count)
             }
         }
-        let length = socklen_t(MemoryLayout<sa_family_t>.size + pathBytes.count)
+        let pathOffset = MemoryLayout.offset(of: \sockaddr_un.sun_path) ?? 2
+        let length = socklen_t(pathOffset + pathBytes.count)
+        address.sun_len = UInt8(clamping: length)
         return withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.connect(descriptor, $0, length)
@@ -358,6 +370,7 @@ extension DiscordRPCTransport {
             var remaining = rawBuffer.count
             while remaining > 0 {
                 let sent = Darwin.send(descriptor, pointer, remaining, 0)
+                if sent < 0 && errno == EINTR { continue }
                 if sent <= 0 { return false }
                 remaining -= sent
                 pointer = pointer.advanced(by: sent)
@@ -373,6 +386,7 @@ extension DiscordRPCTransport {
             var remaining = count
             while remaining > 0 {
                 let read = Darwin.recv(descriptor, pointer, remaining, 0)
+                if read < 0 && errno == EINTR { continue }
                 if read <= 0 { return 0 }
                 remaining -= read
                 pointer = pointer.advanced(by: read)

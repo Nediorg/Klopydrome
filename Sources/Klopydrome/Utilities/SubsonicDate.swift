@@ -1,6 +1,8 @@
 import Foundation
 
 enum SubsonicDate {
+    private static let lock = NSLock()
+
     static let iso: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -24,7 +26,9 @@ enum SubsonicDate {
 
     static func parse(_ iso: String?) -> Date? {
         guard let iso else { return nil }
-        return Self.iso.date(from: iso) ?? Self.isoFallback.date(from: iso)
+        return lock.withLock {
+            Self.iso.date(from: iso) ?? Self.isoFallback.date(from: iso)
+        }
     }
 
     static func longDate(_ iso: String?) -> String? {
@@ -33,8 +37,14 @@ enum SubsonicDate {
         if let cached = formattedCache.object(forKey: nsKey) {
             return cached as String
         }
-        guard let date = parse(iso) else { return nil }
-        let formatted = Self.display.string(from: date)
+        guard let formatted: String = lock.withLock({
+            guard let date = Self.iso.date(from: iso) ?? Self.isoFallback.date(from: iso) else {
+                return nil
+            }
+            return Self.display.string(from: date)
+        }) else {
+            return nil
+        }
         formattedCache.setObject(formatted as NSString, forKey: nsKey)
         return formatted
     }

@@ -3,19 +3,26 @@ import NavidromeClient
 
 extension CommandPaletteView {
     var localItems: [CommandPaletteItem] {
-        Self.makeLocalItems(for: app)
+        let openSettingsAction = openSettings
+        return Self.makeLocalItems(for: app, openSettings: { openSettingsAction() })
     }
 
-    static func makeLocalItems(for app: AppState) -> [CommandPaletteItem] {
+    static func makeLocalItems(
+        for app: AppState,
+        openSettings: @escaping () -> Void = {}
+    ) -> [CommandPaletteItem] {
         var items: [CommandPaletteItem] = []
-        items.append(contentsOf: makeNavigationItems(for: app))
+        items.append(contentsOf: makeNavigationItems(for: app, openSettings: openSettings))
         items.append(contentsOf: makeActionItems(for: app))
         items.append(contentsOf: makePlaylistItems(for: app))
         return items
     }
 
-    private static func makeNavigationItems(for app: AppState) -> [CommandPaletteItem] {
-        primaryNavigationItems(for: app) + secondaryNavigationItems(for: app)
+    private static func makeNavigationItems(
+        for app: AppState,
+        openSettings: @escaping () -> Void
+    ) -> [CommandPaletteItem] {
+        primaryNavigationItems(for: app) + secondaryNavigationItems(for: app, openSettings: openSettings)
     }
 
     private static func primaryNavigationItems(for app: AppState) -> [CommandPaletteItem] {
@@ -68,7 +75,10 @@ extension CommandPaletteView {
         ]
     }
 
-    private static func secondaryNavigationItems(for app: AppState) -> [CommandPaletteItem] {
+    private static func secondaryNavigationItems(
+        for app: AppState,
+        openSettings: @escaping () -> Void
+    ) -> [CommandPaletteItem] {
         [
             CommandPaletteItem(
                 id: "nav_favorites",
@@ -104,9 +114,7 @@ extension CommandPaletteView {
                 icon: "gearshape",
                 coverArt: nil,
                 group: .navigation,
-                action: {
-                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-                }
+                action: openSettings
             )
         ]
     }
@@ -212,6 +220,7 @@ extension CommandPaletteView {
                 icon: "gearshape.arrow.triangle.2.circlepath",
                 coverArt: nil,
                 group: .actions,
+                isDisabled: !app.allowsNetworkRequests,
                 action: { [weak app] in
                     app?.openSmartPlaylistEditor()
                 }
@@ -223,6 +232,7 @@ extension CommandPaletteView {
                 icon: "arrow.clockwise",
                 coverArt: nil,
                 group: .actions,
+                isDisabled: !app.allowsNetworkRequests || app.isServerScanning,
                 action: { [weak app] in
                     Task { await app?.triggerServerScan() }
                 }

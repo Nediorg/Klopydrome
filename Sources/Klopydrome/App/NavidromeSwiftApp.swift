@@ -12,6 +12,7 @@ struct KlopydromeApp: App {
         NSApplication.shared.activate(ignoringOtherApps: true)
         NSWindow.allowsAutomaticWindowTabbing = false
         TitlebarPassThrough.installGlobal()
+        TrackNotificationCenter.shared.installDelegateIfNeeded()
     }
 
     var body: some Scene {
@@ -59,7 +60,7 @@ private final class KlopydromeApplicationDelegate: NSObject, NSApplicationDelega
     }
 }
 
-struct ContentView: View {
+private struct ContentView: View {
     @Environment(AppState.self) private var app
 
     @State private var spaceBarMonitor: Any?
@@ -205,17 +206,21 @@ struct ContentView: View {
     }
 
     private func installSpaceBarMonitor() {
+        if let existing = spaceBarMonitor {
+            NSEvent.removeMonitor(existing)
+            spaceBarMonitor = nil
+        }
         spaceBarMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard event.keyCode == 49, modifiers.isEmpty else { return event }
             if app.isCommandPalettePresented { return event }
             guard let keyWindow = NSApp.keyWindow else { return event }
-            let windowClassName = String(describing: type(of: keyWindow))
-            if windowClassName.contains("QLPreview") || (windowClassName.contains("Panel") && !windowClassName.contains("MiniPlayer")) {
+            guard keyWindow.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
+            let isMiniPlayer = keyWindow === MiniPlayerPanelController.shared.panel
+            guard isMiniPlayer || isMainPlayerWindow(keyWindow) else {
                 return event
             }
-            guard let firstResponder = keyWindow.firstResponder else { return event }
-            if firstResponder is NSTextView || firstResponder is NSControl || firstResponder is NSText {
+            if SpaceBarResponderFilter.shouldYield(to: keyWindow.firstResponder) {
                 return event
             }
             Task { @MainActor in
@@ -226,11 +231,28 @@ struct ContentView: View {
     }
 }
 
+enum SpaceBarResponderFilter {
+    @MainActor
+    static func shouldYield(to responder: NSResponder?) -> Bool {
+        guard let responder else { return false }
+        if responder is NSTextView
+            || responder is NSText
+            || responder is NSTextField
+            || responder is QuickLookCover.NSQuickLookView {
+            return true
+        }
+        if responder is NSTableView {
+            return false
+        }
+        return responder is NSControl
+    }
+}
+
 extension Notification.Name {
     static let mainWindowJoined = Notification.Name("MainWindowJoined")
 }
 
-struct WindowMinSizeConfigurator: NSViewRepresentable {
+private struct WindowMinSizeConfigurator: NSViewRepresentable {
     let minSize: NSSize
 
     func makeNSView(context: Context) -> NSView {
@@ -284,7 +306,7 @@ private final class WindowMinSizeView: NSView {
 private var isPlayerWindowKey: UInt8 = 0
 
 extension NSWindow {
-    fileprivate var isMainPlayerWindow: Bool {
+    var isMainPlayerWindow: Bool {
         get { (objc_getAssociatedObject(self, &isPlayerWindowKey) as? Bool) ?? false }
         set {
             objc_setAssociatedObject(

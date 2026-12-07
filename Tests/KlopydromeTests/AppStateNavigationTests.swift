@@ -142,4 +142,82 @@ final class AppStateNavigationTests: XCTestCase {
         XCTAssertTrue(app.nav.history.isEmpty)
         XCTAssertEqual(app.nav.selectedPlaylist?.id, "pl-1")
     }
+
+    func testNavigationHistoryForwardAndBackward() {
+        let app = AppState()
+        let album1 = SubsonicAlbum(id: "alb-1", title: "Album 1")
+        let album2 = SubsonicAlbum(id: "alb-2", title: "Album 2")
+
+        XCTAssertFalse(app.canNavigateBack)
+        XCTAssertFalse(app.canNavigateForward)
+
+        app.openAlbumInLibrary(album1)
+        XCTAssertTrue(app.canNavigateBack)
+        XCTAssertFalse(app.canNavigateForward)
+        XCTAssertEqual(app.nav.history.count, 1)
+
+        app.openAlbumInLibrary(album2)
+        XCTAssertEqual(app.nav.history.count, 2)
+        XCTAssertFalse(app.canNavigateForward)
+
+        app.navigateBack()
+        XCTAssertEqual(app.nav.history.count, 1)
+        XCTAssertTrue(app.canNavigateForward)
+        XCTAssertEqual(app.nav.forwardHistory.count, 1)
+
+        app.navigateForward()
+        XCTAssertEqual(app.nav.history.count, 2)
+        XCTAssertFalse(app.canNavigateForward)
+
+        app.navigateBack()
+        XCTAssertTrue(app.canNavigateForward)
+        let album3 = SubsonicAlbum(id: "alb-3", title: "Album 3")
+        app.openAlbumInLibrary(album3)
+        XCTAssertFalse(app.canNavigateForward)
+        XCTAssertTrue(app.nav.forwardHistory.isEmpty)
+    }
+
+    func testSpaceBarResponderFilterIgnoresTablesAndYieldsToInputs() {
+        XCTAssertFalse(SpaceBarResponderFilter.shouldYield(to: NSTableView()))
+        XCTAssertFalse(SpaceBarResponderFilter.shouldYield(to: NSOutlineView()))
+        XCTAssertTrue(SpaceBarResponderFilter.shouldYield(to: NSTextView()))
+        XCTAssertTrue(SpaceBarResponderFilter.shouldYield(to: NSTextField()))
+        XCTAssertTrue(SpaceBarResponderFilter.shouldYield(to: NSSearchField()))
+        XCTAssertTrue(SpaceBarResponderFilter.shouldYield(to: NSButton()))
+        XCTAssertTrue(SpaceBarResponderFilter.shouldYield(to: QuickLookCover.NSQuickLookView()))
+    }
+
+    func testCommandPaletteWiresOpenSettingsAndDisablesServerActionsOffline() {
+        let app = AppState()
+        app.isOfflineSession = true
+        var openedSettings = false
+
+        let items = CommandPaletteView.makeLocalItems(for: app) {
+            openedSettings = true
+        }
+
+        let settingsItem = items.first(where: { $0.id == "nav_settings" })
+        XCTAssertNotNil(settingsItem)
+        settingsItem?.action()
+        XCTAssertTrue(openedSettings)
+
+        XCTAssertEqual(items.first(where: { $0.id == "act_new_smart_playlist" })?.isDisabled, true)
+        XCTAssertEqual(items.first(where: { $0.id == "act_scan_library" })?.isDisabled, true)
+        XCTAssertEqual(items.first(where: { $0.id == "act_new_playlist" })?.isDisabled, false)
+    }
+
+    func testCreatePlaylistOfflineReturnsCreatedLocalDetail() async throws {
+        let app = AppState()
+        app.serverConfig.suppressOfflineActionWarning = true
+        app.isOfflineSession = true
+
+        let detail = try await app.createPlaylist(
+            name: "Offline Mix",
+            songs: [SubsonicSong(id: "s1", title: "Track", duration: 90)]
+        )
+
+        XCTAssertNotNil(detail)
+        XCTAssertEqual(detail?.name, "Offline Mix")
+        XCTAssertEqual(app.library.playlists.first?.name, "Offline Mix")
+    }
 }

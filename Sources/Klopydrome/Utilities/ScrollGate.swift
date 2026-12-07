@@ -9,7 +9,7 @@ final class ScrollGate {
     static let scrollDidEnd = Notification.Name("ScrollGateDidEnd")
 
     private(set) var isScrolling = false
-    private var resetTask: Task<Void, Never>?
+    private var resetWorkItem: DispatchWorkItem?
     private var monitorToken: Any?
 
     private init() {
@@ -35,21 +35,17 @@ final class ScrollGate {
         if !wasScrolling {
             NotificationCenter.default.post(name: Self.scrollDidStart, object: nil)
         }
-        resetTask?.cancel()
+        resetWorkItem?.cancel()
 
-        let delayNanos: UInt64
-        if event.phase == .ended || event.momentumPhase == .ended {
-            delayNanos = 40_000_000
-        } else {
-            delayNanos = 100_000_000
+        let delay: TimeInterval = (event.phase == .ended || event.momentumPhase == .ended) ? 0.04 : 0.10
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isScrolling = false
+                NotificationCenter.default.post(name: Self.scrollDidEnd, object: nil)
+            }
         }
-
-        resetTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delayNanos)
-            guard !Task.isCancelled else { return }
-            guard let self else { return }
-            self.isScrolling = false
-            NotificationCenter.default.post(name: Self.scrollDidEnd, object: nil)
-        }
+        resetWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 }

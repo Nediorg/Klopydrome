@@ -19,6 +19,18 @@ enum CommandPaletteGroup: String, CaseIterable, Identifiable {
     }
 }
 
+private struct IndexedCommandPaletteItem: Identifiable {
+    let index: Int
+    let item: CommandPaletteItem
+    var id: String { item.id }
+}
+
+private struct CommandPaletteSection: Identifiable {
+    let group: CommandPaletteGroup
+    let items: [IndexedCommandPaletteItem]
+    var id: CommandPaletteGroup { group }
+}
+
 struct CommandPaletteItem: Identifiable, Equatable {
     let id: String
     let title: String
@@ -26,16 +38,18 @@ struct CommandPaletteItem: Identifiable, Equatable {
     let icon: String
     let coverArt: String?
     let group: CommandPaletteGroup
+    var isDisabled: Bool = false
     let action: () -> Void
 
     static func == (lhs: CommandPaletteItem, rhs: CommandPaletteItem) -> Bool {
-        lhs.id == rhs.id
+        lhs.id == rhs.id && lhs.isDisabled == rhs.isDisabled
     }
 }
 
 struct CommandPaletteView: View {
     let onDismiss: () -> Void
     @Environment(AppState.self) var app
+    @Environment(\.openSettings) var openSettings
 
     @State var query = ""
     @State var highlightedIndex = 0
@@ -49,8 +63,7 @@ struct CommandPaletteView: View {
             Divider()
             resultsList
         }
-        .frame(width: 580)
-        .frame(maxHeight: 440)
+        .frame(width: 580, height: 420)
         .onAppear {
             isTextFieldFocused = true
             highlightedIndex = 0
@@ -117,11 +130,19 @@ extension CommandPaletteView {
                     if allItems.isEmpty {
                         emptyState
                     } else {
-                        itemsSections(proxy: proxy)
+                        itemsSections
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 12)
+            }
+            .onChange(of: highlightedIndex) { _, newIndex in
+                let items = allItems
+                if newIndex >= 0 && newIndex < items.count {
+                    withAnimation(.snappy(duration: 0.15)) {
+                        proxy.scrollTo(items[newIndex].id, anchor: .center)
+                    }
+                }
             }
         }
     }
@@ -136,38 +157,39 @@ extension CommandPaletteView {
         .padding(.vertical, 40)
     }
 
-    @ViewBuilder
-    private func itemsSections(proxy: ScrollViewProxy) -> some View {
-        let items = allItems
-        ForEach(CommandPaletteGroup.allCases) { group in
-            let groupItems = items.filter { $0.group == group }
-            if !groupItems.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(group.label)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AMColor.secondaryText)
-                        .padding(.horizontal, 8)
-                        .padding(.top, 4)
-
-                    ForEach(groupItems) { item in
-                        let idx = items.firstIndex(of: item) ?? 0
-                        rowView(for: item, isHighlighted: idx == highlightedIndex)
-                            .id(item.id)
-                            .onTapGesture {
-                                execute(item)
-                            }
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityAction {
-                                execute(item)
-                            }
-                    }
-                }
-            }
+    private func groupedSections(for items: [CommandPaletteItem]) -> [CommandPaletteSection] {
+        var buckets: [CommandPaletteGroup: [IndexedCommandPaletteItem]] = [:]
+        for idx in items.indices {
+            let item = items[idx]
+            buckets[item.group, default: []].append(IndexedCommandPaletteItem(index: idx, item: item))
         }
-        .onChange(of: highlightedIndex) { _, newIndex in
-            if newIndex >= 0 && newIndex < items.count {
-                withAnimation(.snappy(duration: 0.15)) {
-                    proxy.scrollTo(items[newIndex].id, anchor: .center)
+        return CommandPaletteGroup.allCases.compactMap { group in
+            guard let groupItems = buckets[group], !groupItems.isEmpty else { return nil }
+            return CommandPaletteSection(group: group, items: groupItems)
+        }
+    }
+
+    @ViewBuilder
+    private var itemsSections: some View {
+        let sections = groupedSections(for: allItems)
+        ForEach(sections) { section in
+            VStack(alignment: .leading, spacing: 4) {
+                Text(section.group.label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AMColor.secondaryText)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 4)
+
+                ForEach(section.items) { entry in
+                    rowView(for: entry.item, isHighlighted: entry.index == highlightedIndex)
+                        .id(entry.id)
+                        .onTapGesture {
+                            execute(entry.item)
+                        }
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction {
+                            execute(entry.item)
+                        }
                 }
             }
         }
@@ -194,12 +216,13 @@ extension CommandPaletteView {
 
             Spacer(minLength: 0)
 
-            if isHighlighted {
+            if isHighlighted && !item.isDisabled {
                 Image(systemName: "return")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AMColor.secondaryText)
             }
         }
+        .opacity(item.isDisabled ? 0.45 : 1)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background {
@@ -266,6 +289,7 @@ extension CommandPaletteView {
     }
 
     private func execute(_ item: CommandPaletteItem) {
+        guard !item.isDisabled else { return }
         onDismiss()
         item.action()
     }
@@ -274,6 +298,7 @@ extension CommandPaletteView {
         let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         highlightedIndex = 0
         guard trimmed.count >= 2, app.isConnected, !app.isOfflineSession else {
+            isSearchingRemote = false
             remoteResults = []
             return
         }
@@ -284,7 +309,11 @@ extension CommandPaletteView {
         }
 
         isSearchingRemote = true
-        defer { isSearchingRemote = false }
+        defer {
+            if query.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+                isSearchingRemote = false
+            }
+        }
 
         await performRemoteSearch(trimmed)
     }
@@ -293,54 +322,59 @@ extension CommandPaletteView {
         guard let client = app.client else { return }
         do {
             let res = try await client.search3(query: trimmed, artistCount: 5, albumCount: 5, songCount: 5)
-            guard !Task.isCancelled else { return }
-            var results: [CommandPaletteItem] = []
-
-            for song in res.songs.prefix(5) {
-                results.append(CommandPaletteItem(
-                    id: "remote_song_\(song.id)",
-                    title: song.displayTitle,
-                    subtitle: song.artist,
-                    icon: "music.note",
-                    coverArt: song.coverArt,
-                    group: .search,
-                    action: { [weak app] in
-                        app?.play([song], at: 0)
-                    }
-                ))
-            }
-
-            for album in res.albums.prefix(5) {
-                results.append(CommandPaletteItem(
-                    id: "remote_album_\(album.id)",
-                    title: album.title ?? album.album ?? album.name ?? "Untitled".localized,
-                    subtitle: album.artist,
-                    icon: "square.stack",
-                    coverArt: album.coverArt,
-                    group: .search,
-                    action: { [weak app] in
-                        app?.openAlbumInLibrary(album)
-                    }
-                ))
-            }
-
-            for artist in res.artists.prefix(5) {
-                results.append(CommandPaletteItem(
-                    id: "remote_artist_\(artist.id)",
-                    title: artist.name,
-                    subtitle: "Artist".localized,
-                    icon: "music.mic",
-                    coverArt: artist.coverArt,
-                    group: .search,
-                    action: { [weak app] in
-                        app?.openArtistInLibrary(artist)
-                    }
-                ))
-            }
-
-            remoteResults = results
+            guard !Task.isCancelled,
+                  query.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+            remoteResults = buildRemoteItems(songs: res.songs, albums: res.albums, artists: res.artists)
         } catch {
+            guard !Task.isCancelled,
+                  query.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
             remoteResults = []
         }
+    }
+
+    private func buildRemoteItems(
+        songs: [SubsonicSong],
+        albums: [SubsonicAlbum],
+        artists: [Artist]
+    ) -> [CommandPaletteItem] {
+        var results: [CommandPaletteItem] = []
+
+        for song in songs.prefix(5) {
+            results.append(CommandPaletteItem(
+                id: "remote_song_\(song.id)",
+                title: song.displayTitle,
+                subtitle: song.artist,
+                icon: "music.note",
+                coverArt: song.coverArt,
+                group: .search,
+                action: { [weak app] in app?.play([song], at: 0) }
+            ))
+        }
+
+        for album in albums.prefix(5) {
+            results.append(CommandPaletteItem(
+                id: "remote_album_\(album.id)",
+                title: album.title ?? album.album ?? album.name ?? "Untitled".localized,
+                subtitle: album.artist,
+                icon: "square.stack",
+                coverArt: album.coverArt,
+                group: .search,
+                action: { [weak app] in app?.openAlbumInLibrary(album) }
+            ))
+        }
+
+        for artist in artists.prefix(5) {
+            results.append(CommandPaletteItem(
+                id: "remote_artist_\(artist.id)",
+                title: artist.name,
+                subtitle: "Artist".localized,
+                icon: "music.mic",
+                coverArt: artist.coverArt,
+                group: .search,
+                action: { [weak app] in app?.openArtistInLibrary(artist) }
+            ))
+        }
+
+        return results
     }
 }

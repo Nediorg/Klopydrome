@@ -188,6 +188,7 @@ struct SidebarView: View {
             } label: {
                 Label("New Smart Playlist".localized, systemImage: "gearshape")
             }
+            .disabled(app.isOfflineSession)
         }
     }
 
@@ -281,13 +282,16 @@ private struct PlaylistDropTargetModifier: ViewModifier {
                             .strokeBorder(AMColor.accent, lineWidth: 2)
                     }
                 }
-                .dropDestination(for: TrackDragPayload.self) { items, _ in
-                    guard let payload = items.first else { return false }
-                    onDrop(payload)
-                    return true
-                } isTargeted: { targeted in
-                    isTargeted = targeted
-                }
+                .trackDropDestination(
+                    isEnabled: true,
+                    isTargeted: { targeted in
+                        isTargeted = targeted
+                    },
+                    onDrop: { payload in
+                        onDrop(payload)
+                        return true
+                    }
+                )
         } else {
             content
         }

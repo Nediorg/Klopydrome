@@ -7,6 +7,10 @@ enum L10n {
     private static let bundle = Bundle.main
     #endif
 
+    static var preferredLanguageCode: String {
+        bundle.preferredLocalizations.first?.lowercased() ?? "en"
+    }
+
     static func text(_ key: String) -> String {
         NSLocalizedString(key, bundle: bundle, comment: "")
     }
@@ -22,7 +26,7 @@ extension String {
 
 enum Pluralized {
     private static var isRussian: Bool {
-        Locale.current.language.languageCode?.identifier == "ru"
+        L10n.preferredLanguageCode.hasPrefix("ru")
     }
 
     static func song(_ count: Int) -> String {

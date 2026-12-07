@@ -6,10 +6,16 @@ struct AppCommandMenus: Commands {
     let app: AppState
     @AppStorage("debugShowPlayerState") private var isDeveloperMode = false
 
+    private var appName: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? "Klopydrome"
+    }
+
     @CommandsBuilder
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
-            Button("About Klopydrome".localized) { showAboutPanel() }
+            Button(L10n.format("About %@", appName)) { showAboutPanel() }
         }
         CommandGroup(replacing: .newItem) {
             Button("Scan Media Library".localized) {
@@ -80,6 +86,18 @@ struct AppCommandMenus: Commands {
             }
             .keyboardShortcut(.leftArrow, modifiers: .command)
             .disabled(!app.player.hasQueue)
+
+            Button("Skip Forward".localized) {
+                app.player.skip(by: Double(app.serverConfig.effectiveSeekStepSeconds))
+            }
+            .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+            .disabled(!app.player.hasQueue || app.player.trackDuration <= 0)
+
+            Button("Skip Backward".localized) {
+                app.player.skip(by: -Double(app.serverConfig.effectiveSeekStepSeconds))
+            }
+            .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+            .disabled(!app.player.hasQueue || app.player.trackDuration <= 0)
 
             Divider()
 
@@ -312,15 +330,17 @@ extension AppCommandMenus {
             )
             credits.append(link)
         }
-        let appName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
-            ?? "Klopydrome"
-        NSApplication.shared.orderFrontStandardAboutPanel(options: [
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [
             .applicationName: appName,
             .applicationVersion: version,
             .version: build,
             .credits: credits
-        ])
+        ]
+        if let copyright = Bundle.main.object(forInfoDictionaryKey: "NSHumanReadableCopyright") as? String,
+           !copyright.isEmpty {
+            options[NSApplication.AboutPanelOptionKey(rawValue: "Copyright")] = copyright
+        }
+        NSApplication.shared.orderFrontStandardAboutPanel(options: options)
     }
 
     @ViewBuilder

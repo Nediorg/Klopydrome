@@ -7,7 +7,6 @@ struct ServerDraft: Equatable {
     var urlString: String = ""
     var username: String = ""
     var password: String = ""
-    var allowSelfSignedCert: Bool = false
 
     var normalizedURL: URL? {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -34,9 +33,9 @@ struct ServerConnectionSheet: View {
     @Environment(AppState.self) private var app
 
     @State var draft = ServerDraft()
-    @State private var showAdvanced = false
     @State private var isConnecting = false
     @State private var errorMessage: String?
+    @State private var connectTask: Task<Void, Never>?
 
     var onConnect: ((ServerDraft) async throws -> Void)?
 
@@ -54,14 +53,6 @@ struct ServerConnectionSheet: View {
                         .textContentType(.username)
                     SecureField("Password".localized, text: $draft.password)
                         .textContentType(.password)
-                } footer: {
-                    Text("Password is stored in macOS Keychain.".localized)
-                }
-
-                Section {
-                    DisclosureGroup("Advanced".localized, isExpanded: $showAdvanced) {
-                        Toggle("Allow self-signed certificates".localized, isOn: $draft.allowSelfSignedCert)
-                    }
                 }
 
                 if let errorMessage {
@@ -86,6 +77,7 @@ struct ServerConnectionSheet: View {
                 Spacer()
 
                 Button("Cancel".localized, role: .cancel) {
+                    cancelConnection()
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -101,11 +93,21 @@ struct ServerConnectionSheet: View {
         }
         .frame(width: 420)
         .fixedSize(horizontal: false, vertical: true)
+        .onDisappear {
+            cancelConnection()
+        }
+    }
+
+    private func cancelConnection() {
+        connectTask?.cancel()
+        connectTask = nil
+        isConnecting = false
     }
 
     private func submit() {
         guard let url = draft.normalizedURL else { return }
 
+        connectTask?.cancel()
         errorMessage = nil
         isConnecting = true
 
@@ -113,7 +115,8 @@ struct ServerConnectionSheet: View {
         let resolvedName = trimmedName.isEmpty ? (url.host ?? "Server".localized) : trimmedName
         let cleanUsername = draft.username.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        Task {
+        connectTask = Task {
+            defer { connectTask = nil }
             do {
                 if let onConnect {
                     try await onConnect(draft)
@@ -123,12 +126,16 @@ struct ServerConnectionSheet: View {
                         username: cleanUsername,
                         password: draft.password,
                         authMode: .token,
-                        allowInsecureHTTP: draft.allowSelfSignedCert,
+                        allowInsecureHTTP: url.scheme?.lowercased() == "http",
                         profileName: resolvedName
                     )
                 }
+                guard !Task.isCancelled else { return }
                 dismiss()
+            } catch is CancellationError {
+                isConnecting = false
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
                 isConnecting = false
             }

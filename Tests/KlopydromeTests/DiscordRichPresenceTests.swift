@@ -75,6 +75,14 @@ final class DiscordRichPresenceTests: XCTestCase {
         let parsed = DiscordRPCFrame.parseHeader(data)
         XCTAssertEqual(parsed?.opcode, 1)
         XCTAssertEqual(parsed?.length, 4)
+
+        var padded = Data([0xFF])
+        padded.append(data)
+        let unalignedSlice = padded.dropFirst()
+        let parsedUnaligned = DiscordRPCFrame.parseHeader(unalignedSlice)
+        XCTAssertEqual(parsedUnaligned?.opcode, 1)
+        XCTAssertEqual(parsedUnaligned?.length, 4)
+
         XCTAssertNil(DiscordRPCFrame.parseHeader(Data([1, 2])))
     }
 
