@@ -8,53 +8,59 @@ struct ServerConfig: Codable, Equatable {
     var cacheEnabled: Bool
     var maxBitRate: Int
     var serverName: String
-    var format: String?
-    var streamCacheLimitBytes: Int?
-    var totalCacheLimitBytes: Int?
-    var theme: AppTheme?
-    var coverResolution: CoverResolution?
-    var playbackEngine: PlaybackEngine?
-    var automixEnabled: Bool?
-    var automixFadeDuration: Double?
-    var automixApplyToAlbums: Bool?
-    var automixReplayGainEnabled: Bool?
-    var replayGainMode: ReplayGainMode?
-    var replayGainPreampDB: Float?
-    var silenceTrimMode: SilenceTrimMode?
-    var nextTrackPreloadingEnabled: Bool?
-    var discordRichPresenceEnabled: Bool?
-    var discordApplicationID: String?
-    var discordShowPaused: Bool?
-    var lyricsFontSize: LyricsFontSize?
-    var lyricsAnimationMotion: LyricsAnimationMotion?
-    var lyricsBlurEnabled: Bool?
-    var lyricsDefaultOffset: Double?
-    var autoReconnectEnabled: Bool?
-    var forceOfflineMode: Bool?
-    var downloadTranscoded: Bool?
-    var cacheStarredSongs: Bool?
-    var cacheStarredAlbums: Bool?
-    var cacheStarredArtists: Bool?
-    var suppressOfflinePrompts: Bool?
-    var suppressOfflineActionWarning: Bool?
-    var suppressPendingMutations: Bool?
-    var suppressServerScanWarning: Bool?
-    var adaptiveCellularDataEnabled: Bool?
-    var allowInsecureHTTP: Bool?
+    var format: String? = nil
+    var streamCacheLimitBytes: Int? = nil
+    var totalCacheLimitBytes: Int? = nil
+    var theme: AppTheme? = nil
+    var coverResolution: CoverResolution? = nil
+    var playbackEngine: PlaybackEngine? = nil
+    var automixEnabled: Bool? = nil
+    var automixFadeDuration: Double? = nil
+    var automixApplyToAlbums: Bool? = nil
+    var automixReplayGainEnabled: Bool? = nil
+    var replayGainMode: ReplayGainMode? = nil
+    var replayGainPreampDB: Float? = nil
+    var silenceTrimMode: SilenceTrimMode? = nil
+    var nextTrackPreloadingEnabled: Bool? = nil
+    var discordRichPresenceEnabled: Bool? = nil
+    var discordApplicationID: String? = nil
+    var discordShowPaused: Bool? = nil
+    var lyricsFontSize: LyricsFontSize? = nil
+    var lyricsAnimationMotion: LyricsAnimationMotion? = nil
+    var lyricsBlurEnabled: Bool? = nil
+    var lyricsDefaultOffset: Double? = nil
+    var autoReconnectEnabled: Bool? = nil
+    var forceOfflineMode: Bool? = nil
+    var downloadTranscoded: Bool? = nil
+    var cacheStarredSongs: Bool? = nil
+    var cacheStarredAlbums: Bool? = nil
+    var cacheStarredArtists: Bool? = nil
+    var cachePlaylists: Bool? = nil
+    var suppressOfflinePrompts: Bool? = nil
+    var suppressOfflineActionWarning: Bool? = nil
+    var suppressPendingMutations: Bool? = nil
+    var suppressServerScanWarning: Bool? = nil
+    var adaptiveCellularDataEnabled: Bool? = nil
+    var allowInsecureHTTP: Bool? = nil
+    var trackNotificationsEnabled: Bool? = nil
+    var audioOutputDeviceUID: String? = nil
+    var audioExclusiveMode: Bool? = nil
+    var mediaKeysEnabled: Bool? = nil
+    var seekStepSeconds: Int? = nil
 }
 
 extension ServerConfig {
     var effectivePlaybackEngine: PlaybackEngine { playbackEngine ?? .mpv }
-    var effectiveAutomixEnabled: Bool { automixEnabled ?? false }
-    var effectiveAutomixFadeDuration: Double {
+    var effectiveCrossfadeEnabled: Bool { automixEnabled ?? false }
+    var effectiveCrossfadeFadeDuration: Double {
         CrossfadeMath.clampDuration(automixFadeDuration ?? CrossfadeMath.defaultDuration)
     }
-    var effectiveAutomixApplyToAlbums: Bool { automixApplyToAlbums ?? false }
+    var effectiveCrossfadeApplyToAlbums: Bool { automixApplyToAlbums ?? false }
     var effectiveReplayGainMode: ReplayGainMode {
         replayGainMode ?? (automixReplayGainEnabled.map { $0 ? .track : .off } ?? .off)
     }
     var effectiveReplayGainPreampDB: Float {
-        AutomixLoudness.clampPreamp(replayGainPreampDB ?? AutomixLoudness.defaultPreampDB)
+        PlaybackLoudness.clampPreamp(replayGainPreampDB ?? PlaybackLoudness.defaultPreampDB)
     }
     var effectiveSilenceTrimMode: SilenceTrimMode { silenceTrimMode ?? .off }
     var effectiveNextTrackPreloadingEnabled: Bool { nextTrackPreloadingEnabled ?? true }
@@ -70,6 +76,15 @@ extension ServerConfig {
     var effectiveCacheStarredSongs: Bool { cacheStarredSongs ?? false }
     var effectiveCacheStarredAlbums: Bool { cacheStarredAlbums ?? false }
     var effectiveCacheStarredArtists: Bool { cacheStarredArtists ?? false }
+    var effectiveCachePlaylists: Bool { cachePlaylists ?? false }
+    var effectiveTrackNotificationsEnabled: Bool { trackNotificationsEnabled ?? false }
+    var effectiveAudioExclusiveMode: Bool { audioExclusiveMode ?? false }
+    var effectiveMediaKeysEnabled: Bool { mediaKeysEnabled ?? true }
+    var effectiveSeekStepSeconds: Int {
+        let allowed = [5, 10, 15, 30]
+        guard let value = seekStepSeconds, allowed.contains(value) else { return 10 }
+        return value
+    }
     var effectiveSuppressOfflinePrompts: Bool {
         get {
             suppressOfflinePrompts ?? (suppressPendingMutations ?? false)
@@ -91,28 +106,13 @@ extension ServerConfig {
     }
 
     static var empty: ServerConfig {
-        ServerConfig(url: "", username: "", authMode: .token,
-                     cacheEnabled: true, maxBitRate: 0, serverName: "",
-                     format: nil, streamCacheLimitBytes: nil, totalCacheLimitBytes: nil,
-                     theme: nil, coverResolution: nil, playbackEngine: nil,
-                     automixEnabled: nil, automixFadeDuration: nil,
-                     automixApplyToAlbums: nil,
-                     automixReplayGainEnabled: nil, replayGainMode: nil,
-                     replayGainPreampDB: nil, silenceTrimMode: nil,
-                     nextTrackPreloadingEnabled: nil,
-                     discordRichPresenceEnabled: nil, discordApplicationID: nil,
-                     discordShowPaused: nil,
-                     lyricsFontSize: nil, lyricsAnimationMotion: nil,
-                     lyricsBlurEnabled: nil,
-                     lyricsDefaultOffset: nil,
-                     autoReconnectEnabled: nil, forceOfflineMode: nil,
-                     downloadTranscoded: nil,
-                     cacheStarredSongs: nil, cacheStarredAlbums: nil,
-                     cacheStarredArtists: nil,
-                     suppressOfflinePrompts: nil,
-                     suppressOfflineActionWarning: nil,
-                     suppressPendingMutations: nil,
-                     suppressServerScanWarning: nil,
-                     adaptiveCellularDataEnabled: nil)
+        ServerConfig(
+            url: "",
+            username: "",
+            authMode: .token,
+            cacheEnabled: true,
+            maxBitRate: 0,
+            serverName: ""
+        )
     }
 }

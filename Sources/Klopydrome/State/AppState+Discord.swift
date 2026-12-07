@@ -63,9 +63,7 @@ extension AppState {
         discordSnoozeSongID = nil
         refreshDiscordRichPresence()
     }
-}
 
-extension AppState {
     func refreshDiscordRichPresence() {
         if let snoozeSongID = discordSnoozeSongID, player.currentSong?.id != snoozeSongID {
             discordSnoozeSongID = nil
@@ -96,6 +94,7 @@ extension AppState {
     private func fetchDiscordArtworkIfNeeded(for song: SubsonicSong?, albumID: String?) {
         guard !isDiscordSnoozed,
               serverConfig.effectiveDiscordRichPresenceEnabled,
+              allowsNetworkRequests,
               let client,
               let albumID,
               discordAlbumArtworkURLs[albumID] == nil,
@@ -103,20 +102,25 @@ extension AppState {
               !discordArtworkLoadingAlbumIDs.contains(albumID) else {
             return
         }
+        let epoch = activeSessionEpoch
         discordArtworkLoadingAlbumIDs.insert(albumID)
         Task { [weak self] in
-            let info = try? await client.getAlbumInfo2(id: albumID)
-            let rawURL = info?.largeImageUrl ?? info?.mediumImageUrl ?? info?.smallImageUrl
-            let artworkURL = DiscordRichPresenceActivity.externalArtworkURL(rawURL)
-            guard let self else { return }
-            self.discordArtworkLoadingAlbumIDs.remove(albumID)
-            if let artworkURL {
-                self.discordAlbumArtworkURLs[albumID] = artworkURL
-            } else {
-                self.discordArtworkUnavailableAlbumIDs.insert(albumID)
+            do {
+                let info = try await client.getAlbumInfo2(id: albumID)
+                guard let self, self.activeSessionEpoch == epoch else { return }
+                self.discordArtworkLoadingAlbumIDs.remove(albumID)
+                let rawURL = info?.largeImageUrl ?? info?.mediumImageUrl ?? info?.smallImageUrl
+                if let artworkURL = DiscordRichPresenceActivity.externalArtworkURL(rawURL) {
+                    self.discordAlbumArtworkURLs[albumID] = artworkURL
+                } else {
+                    self.discordArtworkUnavailableAlbumIDs.insert(albumID)
+                }
+                guard self.player.currentSong?.id == song?.id else { return }
+                self.refreshDiscordRichPresence()
+            } catch {
+                guard let self, self.activeSessionEpoch == epoch else { return }
+                self.discordArtworkLoadingAlbumIDs.remove(albumID)
             }
-            guard self.player.currentSong?.id == song?.id else { return }
-            self.refreshDiscordRichPresence()
         }
     }
 }

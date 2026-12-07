@@ -76,4 +76,59 @@ final class ServerProfileTests: XCTestCase {
         XCTAssertNil(app.nav.selectedPlaylist)
         XCTAssertEqual(app.nav.selected, .home)
     }
+
+    func testServerDraftValidationAndNormalization() {
+        var draft = ServerDraft(
+            name: "Main",
+            urlString: "music.example.com:4533",
+            username: "user",
+            password: "secret"
+        )
+
+        XCTAssertTrue(draft.isValid)
+        XCTAssertEqual(draft.normalizedURL?.absoluteString, "https://music.example.com:4533")
+
+        draft.password = ""
+        XCTAssertFalse(draft.isValid)
+
+        draft.password = "secret"
+        draft.username = "   "
+        XCTAssertFalse(draft.isValid)
+
+        draft.username = "user"
+        draft.urlString = "ftp://files.example.com"
+        XCTAssertNil(draft.normalizedURL)
+        XCTAssertFalse(draft.isValid)
+
+        draft.urlString = "http://192.168.1.50:4533"
+        XCTAssertTrue(draft.isValid)
+        XCTAssertEqual(draft.normalizedURL?.absoluteString, "http://192.168.1.50:4533")
+    }
+
+    @MainActor
+    func testPasswordForLoginPrefillDoesNotLeakCachedPasswordAcrossProfiles() {
+        let app = AppState()
+        let profileA = ServerProfile(
+            id: UUID(),
+            name: "Server A",
+            url: "https://a.example.com",
+            username: "alice",
+            authMode: .token
+        )
+        let profileB = ServerProfile(
+            id: UUID(),
+            name: "Server B",
+            url: "https://b.example.com",
+            username: "bob",
+            authMode: .token
+        )
+        app.serverProfiles = [profileA, profileB]
+        app.activeProfileID = profileB.id
+        app.cachedKeychainAccount = profileA.keychainAccount
+        app.cachedKeychainPassword = "secret-from-profile-a"
+        app.didReadKeychainPassword = true
+
+        XCTAssertNil(app.passwordForLoginPrefill(for: profileB))
+        XCTAssertNil(app.passwordForLoginPrefill())
+    }
 }

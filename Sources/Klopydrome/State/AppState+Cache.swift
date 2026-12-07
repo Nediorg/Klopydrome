@@ -2,19 +2,25 @@ import Foundation
 import NavidromeClient
 
 extension AppState {
-    func candidateSuffixes(for song: SubsonicSong) -> [String] {
+    nonisolated static func candidateStreamSuffixes(
+        preferred: [String?] = [],
+        songSuffix: String?
+    ) -> [String] {
         var suffixes: [String] = []
-        let download = downloadSuffix(for: song)
-        if !download.isEmpty { suffixes.append(download) }
-        let effective = effectiveSuffix(for: song)
-        if !effective.isEmpty && !suffixes.contains(effective) { suffixes.append(effective) }
-        if let raw = song.suffix?.lowercased(), !raw.isEmpty && !suffixes.contains(raw) {
-            suffixes.append(raw)
-        }
-        for fallback in ["mp3", "flac", "m4a", "opus", "ogg", "aac", "wav"] where !suffixes.contains(fallback) {
-            suffixes.append(fallback)
+        for raw in preferred + [songSuffix] + ["mp3", "flac", "m4a", "opus", "ogg", "aac", "wav"] {
+            let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if !trimmed.isEmpty && !suffixes.contains(trimmed) {
+                suffixes.append(trimmed)
+            }
         }
         return suffixes
+    }
+
+    func candidateSuffixes(for song: SubsonicSong) -> [String] {
+        Self.candidateStreamSuffixes(
+            preferred: [downloadSuffix(for: song), effectiveSuffix(for: song)],
+            songSuffix: song.suffix
+        )
     }
 
     static func minimumExpectedCacheBytes(for song: SubsonicSong) -> Int {
@@ -42,8 +48,8 @@ extension AppState {
             if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size >= minBytes {
                 return url
             } else {
-                try? FileManager.default.removeItem(at: url)
                 cachedStreamKeys.remove(url.lastPathComponent)
+                Task { await cache.removeFile(for: .streams, key: key) }
             }
         }
         return nil
@@ -51,14 +57,21 @@ extension AppState {
 
     func handleLocalCacheFailure(for song: SubsonicSong) {
         guard let cache else { return }
-        for suffix in candidateSuffixes(for: song) {
-            let key = CacheManager.streamKey(songId: song.id, suffix: suffix)
+        let keysToRemove = candidateSuffixes(for: song).map {
+            CacheManager.streamKey(songId: song.id, suffix: $0)
+        }
+        for key in keysToRemove {
             let url = cache.fileURL(for: .streams, key: key)
-            try? FileManager.default.removeItem(at: url)
             cachedStreamKeys.remove(url.lastPathComponent)
         }
         downloadedSongs.removeAll { $0.id == song.id }
-        Task { await removeOfflineSong(song) }
+        Task {
+            for key in keysToRemove {
+                await cache.removeFile(for: .streams, key: key)
+            }
+            await removeOfflineSong(song)
+            await syncProtectedCacheKeys()
+        }
         if !isOfflineSession, let stream = streamURL(for: song) {
             let recordURL = beginAutomaticPlaybackCache(for: song, streamURL: stream)
             play(url: stream, streamRecordURL: recordURL)
@@ -68,22 +81,46 @@ extension AppState {
     }
 
     func isCached(_ song: SubsonicSong) -> Bool {
-        guard cache != nil else { return false }
-        if !cachedStreamKeysSeeded { ensureCachedStreamKeysSeeded() }
+        guard let cache else { return false }
+        if !cachedStreamKeysSeeded {
+            ensureCachedStreamKeysSeeded()
+            if cachedStreamKeys.isEmpty {
+                return hasUnseededCachedFile(for: song, in: cache)
+            }
+        }
         guard !cachedStreamKeys.isEmpty else { return false }
         if cachedStreamStems.contains(song.id) { return true }
-        if Self.isLosslessStreamID(song.id) { return false }
+        if CacheManager.isSafeRawKey(song.id),
+           hasOnlySafeDotFreeSuffixes(for: song) {
+            return false
+        }
+        return matchesAnyCachedStreamKey(for: song)
+    }
+
+    private func hasUnseededCachedFile(for song: SubsonicSong, in cache: CacheManager) -> Bool {
+        candidateSuffixes(for: song).contains { suffix in
+            let key = CacheManager.streamKey(songId: song.id, suffix: suffix)
+            return FileManager.default.fileExists(atPath: cache.fileURL(for: .streams, key: key).path)
+        }
+    }
+
+    private func matchesAnyCachedStreamKey(for song: SubsonicSong) -> Bool {
         let primaryKey = CacheManager.streamKey(songId: song.id, suffix: downloadSuffix(for: song))
         if let name = cacheFileName(for: primaryKey), cachedStreamKeys.contains(name) {
             return true
         }
-        for suffix in candidateSuffixes(for: song) {
+        return candidateSuffixes(for: song).contains { suffix in
             let key = CacheManager.streamKey(songId: song.id, suffix: suffix)
-            if let name = cacheFileName(for: key), cachedStreamKeys.contains(name) {
-                return true
-            }
+            guard let name = cacheFileName(for: key) else { return false }
+            return cachedStreamKeys.contains(name)
         }
-        return false
+    }
+
+    private func hasOnlySafeDotFreeSuffixes(for song: SubsonicSong) -> Bool {
+        let suffixes = [downloadSuffix(for: song), effectiveSuffix(for: song), song.suffix]
+        return suffixes.compactMap { $0 }.allSatisfy { suffix in
+            !suffix.contains(".") && CacheManager.isSafeRawKey(suffix)
+        }
     }
 
     func rebuildCachedStreamStems() {
@@ -99,40 +136,125 @@ extension AppState {
         cachedStreamStems = stems
     }
 
-    private static func isLosslessStreamID(_ id: String) -> Bool {
-        guard !id.isEmpty else { return false }
-        var previousWasDot = false
-        for scalar in id.unicodeScalars {
-            let allowed = (scalar >= "0" && scalar <= "9")
-                || (scalar >= "A" && scalar <= "Z")
-                || (scalar >= "a" && scalar <= "z")
-                || scalar == "-" || scalar == "_" || scalar == "."
-            if !allowed { return false }
-            if scalar == "." {
-                if previousWasDot { return false }
-                previousWasDot = true
-            } else {
-                previousWasDot = false
-            }
-        }
-        return id.unicodeScalars.first != "." && id.unicodeScalars.last != "."
-    }
-
     private func cacheFileName(for key: String) -> String? {
         guard let cache else { return nil }
         return cache.fileURL(for: .streams, key: key).lastPathComponent
     }
-}
 
-extension AppState {
+    var stagingDirectory: URL? {
+        guard let cache else { return nil }
+        let dir = cache.directory(for: .streams)
+            .deletingLastPathComponent()
+            .appendingPathComponent("staging", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func beginAutomaticPlaybackCache(for song: SubsonicSong, streamURL: URL? = nil) -> URL? {
+        cancelAutomaticPlaybackCache()
+        guard serverConfig.cacheEnabled, usesMPVEngine, !isCached(song),
+              cache != nil else { return nil }
+        if let streamURL,
+           URLComponents(url: streamURL, resolvingAgainstBaseURL: false)?
+               .queryItems?.contains(where: { $0.name == "timeOffset" }) == true {
+            return nil
+        }
+
+        guard let directory = stagingDirectory else { return nil }
+        let temporaryURL = directory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension(effectiveSuffix(for: song))
+        automaticPlaybackRecording = (song, temporaryURL)
+        return temporaryURL
+    }
+
+    func cancelAutomaticPlaybackCache() {
+        player.cancelStreamRecord()
+        automaticPlaybackRecording = nil
+    }
+
+    func consumeAutomaticPlaybackRecording(matching url: URL) -> (song: SubsonicSong, temporaryURL: URL)? {
+        guard let recording = automaticPlaybackRecording,
+              recording.temporaryURL == url else {
+            return nil
+        }
+        automaticPlaybackRecording = nil
+        return recording
+    }
+
+    func finishAutomaticPlaybackCache(_ completion: MPVPlaybackEngine.StreamRecordCompletion) async {
+        guard let recording = consumeAutomaticPlaybackRecording(matching: completion.url) else {
+            try? FileManager.default.removeItem(at: completion.url)
+            return
+        }
+        await finishAutomaticPlaybackCache(recording: recording, completion: completion)
+    }
+
+    func finishAutomaticPlaybackCache(
+        recording: (song: SubsonicSong, temporaryURL: URL),
+        completion: MPVPlaybackEngine.StreamRecordCompletion
+    ) async {
+        let temporaryURL = completion.url
+        let epoch = activeSessionEpoch
+        guard let cache else {
+            try? FileManager.default.removeItem(at: temporaryURL)
+            return
+        }
+        let metaDuration = Double(recording.song.duration ?? 0)
+        let expectedDuration = max(metaDuration, completion.streamDuration)
+        if expectedDuration > 0 {
+            let tolerance = player.silenceTrimMode == .off
+                ? max(4.0, expectedDuration * 0.05)
+                : max(12.0, expectedDuration * 0.15)
+            guard completion.reachedTime + tolerance >= expectedDuration else {
+                try? FileManager.default.removeItem(at: temporaryURL)
+                return
+            }
+        }
+        let minBytes = AppState.minimumExpectedCacheBytes(for: recording.song)
+        let isValid = await Task.detached(priority: .utility) {
+            guard let fileSize = (try? temporaryURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                  fileSize >= minBytes,
+                  AudioFileValidator.isValidAudioFile(at: temporaryURL) else {
+                try? FileManager.default.removeItem(at: temporaryURL)
+                return false
+            }
+            return true
+        }.value
+        guard isValid else { return }
+        guard activeSessionEpoch == epoch, self.cache === cache else {
+            try? FileManager.default.removeItem(at: temporaryURL)
+            return
+        }
+
+        let recordedSuffix = temporaryURL.pathExtension
+        let key = CacheManager.streamKey(
+            songId: recording.song.id,
+            suffix: recordedSuffix.isEmpty ? effectiveSuffix(for: recording.song) : recordedSuffix
+        )
+        let meta = AudioTagMetadata(song: recording.song, coverArtData: coverArtData(for: recording.song))
+        try? await AudioMetadataWriter.inject(meta, into: temporaryURL)
+        guard activeSessionEpoch == epoch, self.cache === cache else {
+            try? FileManager.default.removeItem(at: temporaryURL)
+            return
+        }
+        do {
+            try await cache.moveFile(from: temporaryURL, to: .streams, key: key)
+            guard activeSessionEpoch == epoch, self.cache === cache else { return }
+            cachedStreamKeys.insert(cache.fileURL(for: .streams, key: key).lastPathComponent)
+        } catch {
+            try? FileManager.default.removeItem(at: temporaryURL)
+        }
+    }
 
     func applyCacheLimits() async {
         guard let cache else { return }
-        var limits = await cache.limits
-        var stream = serverConfig.streamCacheLimitBytes ?? limits.maxStreamsBytes
-        if let total = serverConfig.totalCacheLimitBytes, stream > total { stream = total }
+        var limits = CacheLimits.default
+        let total = serverConfig.totalCacheLimitBytes ?? CacheLimits.default.maxTotalBytes
+        var stream = serverConfig.streamCacheLimitBytes ?? CacheLimits.default.maxStreamsBytes
+        if stream > total { stream = total }
         limits.maxStreamsBytes = stream
-        if let value = serverConfig.totalCacheLimitBytes { limits.maxTotalBytes = value }
+        limits.maxTotalBytes = total
         await cache.setLimits(limits)
         if cachedStreamKeysSeeded {
             let onDisk = Set(await cache.fileKeys(for: .streams))
@@ -164,15 +286,16 @@ extension AppState {
         let activeURL = automaticPlaybackRecording?.temporaryURL
         let staleCutoff = Date().addingTimeInterval(-60)
 
-        let validKeys = await Task.detached(priority: .utility) {
+        let (validKeys, invalidKeys) = await Task.detached(priority: .utility) {
             var valid: [String] = []
+            var invalid: [String] = []
             valid.reserveCapacity(keys.count)
             for key in keys {
                 let url = streamsDir.appendingPathComponent(key)
                 if AudioFileValidator.isValidAudioFile(at: url) {
                     valid.append(key)
                 } else {
-                    try? FileManager.default.removeItem(at: url)
+                    invalid.append(key)
                 }
             }
             Self.pruneStaleRecordings(
@@ -180,9 +303,13 @@ extension AppState {
                 activeURL: activeURL,
                 olderThan: staleCutoff
             )
-            return valid
+            return (valid, invalid)
         }.value
 
+        guard !Task.isCancelled, activeSessionEpoch == epoch, self.cache === cache else { return }
+        for key in invalidKeys {
+            await cache.removeFile(for: .streams, key: key)
+        }
         guard !Task.isCancelled, activeSessionEpoch == epoch, self.cache === cache else { return }
         cachedStreamKeys.formUnion(validKeys)
         cachedStreamKeysSeeded = true
@@ -209,6 +336,17 @@ extension AppState {
         }
     }
 
+    func attachCacheEvictionHook(to cache: CacheManager) {
+        Task {
+            await cache.setOnStreamsEvicted { [weak self, weak cache] evictedKeys in
+                Task { @MainActor [weak self, weak cache] in
+                    guard let self, let cache, self.cache === cache else { return }
+                    self.cachedStreamKeys.subtract(evictedKeys)
+                }
+            }
+        }
+    }
+
     func resetCacheState() {
         seedCachedStreamKeysTask?.cancel()
         seedCachedStreamKeysTask = nil
@@ -225,9 +363,29 @@ extension AppState {
         replaceDownloadedSongs([])
         await clearOfflineCatalog()
         CoverArtStore.shared.clearMemoryCache()
+        MiniPlayerVariableBlurCache.shared.clear()
         clearInMemoryCaches()
-        await smartPlaylistEngine?.clearCache()
         guard let cache else { return }
         await cache.clear()
+    }
+
+    func clearAudioPlaybackCache() async {
+        cancelAutomaticPlaybackCache()
+        guard let cache else { return }
+        if downloadedSongs.isEmpty, offlineRepository != nil {
+            await restoreOfflineCatalog()
+        }
+        await syncProtectedCacheKeys()
+        await cache.clear(kind: .streams, preservingProtected: true)
+        let remaining = await cache.fileKeys(for: .streams)
+        cachedStreamKeys = Set(remaining)
+        cachedStreamKeysSeeded = true
+    }
+
+    func clearCoverCache() async {
+        CoverArtStore.shared.clearMemoryCache()
+        MiniPlayerVariableBlurCache.shared.clear()
+        guard let cache else { return }
+        await cache.clear(kind: .covers)
     }
 }

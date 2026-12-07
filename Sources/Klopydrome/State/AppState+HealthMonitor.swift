@@ -1,6 +1,10 @@
 import Foundation
 import NavidromeClient
 
+extension Notification.Name {
+    static let foregroundRefreshRequested = Notification.Name("ForegroundRefreshRequested")
+}
+
 extension AppState {
     var resolvedAllowInsecureHTTP: Bool {
         if let profileFlag = activeProfile?.allowInsecureHTTP {
@@ -53,8 +57,12 @@ extension AppState {
         case .remain:
             return
         case .markOnline:
-            stopReconnectLoop()
-            updateConnectionState(.online)
+            guard NetworkMonitor.shared.isPathSatisfied else { return }
+            let epoch = activeSessionEpoch
+            Task { @MainActor [weak self] in
+                guard let self, self.activeSessionEpoch == epoch else { return }
+                _ = await self.triggerImmediateProbe(silent: true)
+            }
         case .tripDegraded(let reason):
             guard !connectionState.isOfflineSession else { return }
             let epoch = activeSessionEpoch
@@ -82,11 +90,13 @@ extension AppState {
             updateConnectionState(.unconfigured)
             return
         }
-        if connectionState == .manualOffline {
+        if serverConfig.effectiveForceOfflineMode {
             return
         }
 
-        suspendSessionTasks(stopReconnect: false)
+        if !connectionState.isOfflineSession {
+            suspendSessionTasks(stopReconnect: false, clearPlaylistStates: false)
+        }
         pauseDownloadWorkerForOffline()
 
         let failures = max(1, healthTracker.consecutiveProbeFailures)
@@ -168,13 +178,7 @@ extension AppState {
             activeDownloadTasks[index].state = .waitingForNetwork
         }
     }
-}
 
-extension Notification.Name {
-    static let foregroundRefreshRequested = Notification.Name("ForegroundRefreshRequested")
-}
-
-extension AppState {
     func handleForegroundActivation() async {
         guard !isLaunching else { return }
         let now = Date()
@@ -193,13 +197,12 @@ extension AppState {
         CoverArtStore.shared.invalidateFailedKeys()
         NotificationCenter.default.post(name: .foregroundRefreshRequested, object: nil)
     }
-}
 
-extension AppState {
     @discardableResult
     func reconnect(
         silent: Bool = false,
-        promptMutations: Bool = true
+        promptMutations: Bool = true,
+        mutationFlushPolicy: MutationFlushPolicy? = nil
     ) async -> Bool {
         guard !isReconnecting, !isConnecting, !isSwitchingServer else { return false }
         guard !serverConfig.url.isEmpty else { return false }
@@ -210,12 +213,13 @@ extension AppState {
             return false
         }
 
+        let capturedURL = serverConfig.url
+        let capturedProfileID = activeProfileID
         let previousReason = connectionState.offlineReason ?? .serverUnreachable(nil)
         updateConnectionState(.reconnecting(previousReason: previousReason))
 
-        let flushPolicy: MutationFlushPolicy = promptMutations
-            ? (silent ? .silent : .prompt(.offlineDisabled))
-            : .none
+        let flushPolicy: MutationFlushPolicy = mutationFlushPolicy
+            ?? (promptMutations ? (silent ? .silent : .prompt(.offlineDisabled)) : .none)
 
         do {
             try await self.connect(
@@ -224,11 +228,20 @@ extension AppState {
                 password: password,
                 authMode: self.serverConfig.authMode,
                 allowInsecureHTTP: resolvedAllowInsecureHTTP,
+                profileName: activeProfile?.name,
+                profileID: activeProfileID,
                 mutationFlushPolicy: flushPolicy
             )
             NotificationCenter.default.post(name: .foregroundRefreshRequested, object: nil)
             return true
         } catch {
+            if error is CancellationError
+                || isSwitchingServer
+                || serverConfig.effectiveForceOfflineMode
+                || serverConfig.url != capturedURL
+                || activeProfileID != capturedProfileID {
+                return false
+            }
             let kind = TransportErrorClassifier.classify(error)
             let reason = healthTracker.recordProbeFailure(
                 kind: kind,
@@ -293,10 +306,7 @@ extension AppState {
             persist()
             switch choice {
             case .apply:
-                _ = await reconnect(silent: false, promptMutations: false)
-                if connectionState.isOnline {
-                    await flushOfflineMutations(promptUser: false)
-                }
+                _ = await reconnect(silent: false, promptMutations: false, mutationFlushPolicy: .silent)
             case .discard:
                 guard await canReachCurrentServer() else {
                     await enterDegradedMode(reason: .serverUnreachable(nil))

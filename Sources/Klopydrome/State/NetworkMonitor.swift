@@ -16,7 +16,7 @@ final class NetworkMonitor: @unchecked Sendable {
     @ObservationIgnored private var _isConstrained = false
     @ObservationIgnored private var _isExpensive = false
     @ObservationIgnored private var _lastFingerprint: String?
-    @ObservationIgnored private var initialPathWaiters: [CheckedContinuation<Bool, Never>] = []
+    @ObservationIgnored private var initialPathWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
     var hasReceivedInitialPath: Bool {
         lock.withLock { _hasReceivedInitialPath }
@@ -71,14 +71,23 @@ final class NetworkMonitor: @unchecked Sendable {
         return await withTaskGroup(of: Bool?.self) { group in
             group.addTask { [weak self] in
                 guard let self else { return true }
-                return await withCheckedContinuation { continuation in
-                    self.lock.withLock {
-                        if self._hasReceivedInitialPath {
-                            continuation.resume(returning: self._isPathSatisfied)
-                        } else {
-                            self.initialPathWaiters.append(continuation)
+                let waiterID = UUID()
+                return await withTaskCancellationHandler {
+                    await withCheckedContinuation { continuation in
+                        self.lock.withLock {
+                            if self._hasReceivedInitialPath || Task.isCancelled {
+                                continuation.resume(returning: self._isPathSatisfied)
+                            } else {
+                                self.initialPathWaiters[waiterID] = continuation
+                            }
                         }
                     }
+                } onCancel: {
+                    let removed: (CheckedContinuation<Bool, Never>, Bool)? = self.lock.withLock {
+                        guard let cont = self.initialPathWaiters.removeValue(forKey: waiterID) else { return nil }
+                        return (cont, self._isPathSatisfied)
+                    }
+                    removed?.0.resume(returning: removed!.1)
                 }
             }
             group.addTask {
@@ -108,7 +117,7 @@ final class NetworkMonitor: @unchecked Sendable {
             _isExpensive = expensive
             _lastFingerprint = fingerprint
 
-            let pendingWaiters = initialPathWaiters
+            let pendingWaiters = Array(initialPathWaiters.values)
             initialPathWaiters.removeAll()
 
             if !hadInitial {

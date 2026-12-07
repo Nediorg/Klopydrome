@@ -16,63 +16,29 @@ final class LibraryCache {
     var playlists: [PlaylistSummary] = []
     private static let maxDetailCacheCapacity = 12
 
-    @ObservationIgnored private var playlistDetailOrder: [String] = []
-    var playlistDetails: [String: PlaylistDetail] = [:] {
-        didSet {
-            for key in pruneOrder(Set(playlistDetails.keys), order: &playlistDetailOrder) {
-                playlistDetails.removeValue(forKey: key)
-            }
-        }
+    private var playlistDetailCache = BoundedCache<PlaylistDetail>(capacity: maxDetailCacheCapacity)
+    var playlistDetails: [String: PlaylistDetail] {
+        get { playlistDetailCache.storage }
+        set { playlistDetailCache.replace(newValue) }
     }
 
-    func recordPlaylistDetailAccess(_ id: String) {
-        touchLRU(&playlistDetailOrder, key: id)
+    func recordPlaylistDetailAccess(_ id: String) { playlistDetailCache.touch(id) }
+
+    private var albumDetailCache = BoundedCache<AlbumDetail>(capacity: maxDetailCacheCapacity)
+    var albumDetails: [String: AlbumDetail] {
+        get { albumDetailCache.storage }
+        set { albumDetailCache.replace(newValue) }
     }
 
-    @ObservationIgnored private var albumDetailOrder: [String] = []
-    var albumDetails: [String: AlbumDetail] = [:] {
-        didSet {
-            for key in pruneOrder(Set(albumDetails.keys), order: &albumDetailOrder) {
-                albumDetails.removeValue(forKey: key)
-            }
-        }
+    func recordAlbumDetailAccess(_ id: String) { albumDetailCache.touch(id) }
+
+    private var artistDetailCache = BoundedCache<ArtistDetail>(capacity: maxDetailCacheCapacity)
+    var artistDetails: [String: ArtistDetail] {
+        get { artistDetailCache.storage }
+        set { artistDetailCache.replace(newValue) }
     }
 
-    func recordAlbumDetailAccess(_ id: String) {
-        touchLRU(&albumDetailOrder, key: id)
-    }
-
-    @ObservationIgnored private var artistDetailOrder: [String] = []
-    var artistDetails: [String: ArtistDetail] = [:] {
-        didSet {
-            for key in pruneOrder(Set(artistDetails.keys), order: &artistDetailOrder) {
-                artistDetails.removeValue(forKey: key)
-            }
-        }
-    }
-
-    func recordArtistDetailAccess(_ id: String) {
-        touchLRU(&artistDetailOrder, key: id)
-    }
-
-    private func pruneOrder(_ currentKeys: Set<String>, order: inout [String]) -> [String] {
-        order.removeAll { !currentKeys.contains($0) }
-        for key in currentKeys where !order.contains(key) {
-            order.append(key)
-        }
-        var evicted: [String] = []
-        while order.count > Self.maxDetailCacheCapacity {
-            evicted.append(order.removeFirst())
-        }
-        return evicted
-    }
-
-    private func touchLRU(_ order: inout [String], key: String) {
-        if let index = order.firstIndex(of: key) {
-            order.remove(at: index)
-            order.append(key)
-        }
-    }
+    func recordArtistDetailAccess(_ id: String) { artistDetailCache.touch(id) }
     var songs: [SubsonicSong] = []
     var homeShelves: [AlbumListType: [SubsonicAlbum]] = [:]
     var homeShelfErrors: [AlbumListType: String] = [:]
@@ -145,5 +111,34 @@ extension AppState {
             library.homeShelvesLoaded = true
         }
         replaceFavorites(artists: favoritesArtists, albums: favoritesAlbums, songs: favoritesSongs)
+    }
+}
+
+struct BoundedCache<Value> {
+    private let capacity: Int
+    private var order: [String] = []
+    private(set) var storage: [String: Value] = [:]
+
+    init(capacity: Int) {
+        self.capacity = capacity
+    }
+
+    mutating func replace(_ next: [String: Value]) {
+        storage = next
+        let keys = Set(next.keys)
+        order.removeAll { !keys.contains($0) }
+        for key in next.keys where !order.contains(key) {
+            order.append(key)
+        }
+        while order.count > capacity {
+            storage.removeValue(forKey: order.removeFirst())
+        }
+    }
+
+    mutating func touch(_ key: String) {
+        if let index = order.firstIndex(of: key) {
+            order.remove(at: index)
+            order.append(key)
+        }
     }
 }

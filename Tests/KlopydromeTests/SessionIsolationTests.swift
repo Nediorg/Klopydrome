@@ -37,33 +37,6 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertEqual(app.player.currentPlaylist?.id, "pl-active")
     }
 
-    func testLyricsStoreStorageScopeIsolatesTimingPreferences() {
-        let scopeA = "test-scope-a-\(UUID().uuidString)"
-        let scopeB = "test-scope-b-\(UUID().uuidString)"
-        defer {
-            UserDefaults.standard.removeObject(forKey: "lyricTimeOffsets.\(scopeA)")
-            UserDefaults.standard.removeObject(forKey: "lyricTimeRates.\(scopeA)")
-            UserDefaults.standard.removeObject(forKey: "lyricTimeOffsets.\(scopeB)")
-            UserDefaults.standard.removeObject(forKey: "lyricTimeRates.\(scopeB)")
-        }
-
-        let store = LyricsStore()
-        store.configureStorageScope(scopeA)
-        store.loadedForSongID = "song-1"
-        store.timeOffsetSeconds = 1.25
-        store.timeRate = 1.05
-
-        store.configureStorageScope(scopeB)
-        store.loadedForSongID = "song-1"
-        XCTAssertEqual(store.timeOffsetSeconds, 0)
-        XCTAssertEqual(store.timeRate, 1.0)
-
-        store.configureStorageScope(scopeA)
-        store.loadedForSongID = "song-1"
-        XCTAssertEqual(store.timeOffsetSeconds, 1.25, accuracy: 0.001)
-        XCTAssertEqual(store.timeRate, 1.05, accuracy: 0.001)
-    }
-
     func testUpdateHomeSnapshotRetainsErrorAndDoesNotMarkLoadedOnTotalFailure() {
         let app = AppState()
         app.updateHomeSnapshot(

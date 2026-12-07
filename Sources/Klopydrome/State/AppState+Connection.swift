@@ -19,8 +19,18 @@ extension AppState {
             return
         }
 
+        let startupEpoch = activeSessionEpoch
+        let startupURL = serverConfig.url
+        let startupUsername = serverConfig.username
+        let startupAuthMode = serverConfig.authMode
+        let startupProfileID = activeProfileID
+
         updateConnectionState(.connecting(attempt: 1))
         await hydrateOfflineStoreIfNeeded(preserveExistingLibrary: false)
+        guard activeSessionEpoch == startupEpoch,
+              serverConfig.url == startupURL,
+              activeProfileID == startupProfileID,
+              !serverConfig.effectiveForceOfflineMode else { return }
 
         guard let password = passwordForLoginPrefill() else {
             await enterDegradedMode(reason: .authRequired("Password required.".localized))
@@ -28,29 +38,66 @@ extension AppState {
         }
 
         let pathSatisfied = await NetworkMonitor.shared.waitForInitialPath(timeout: 1.5)
+        guard activeSessionEpoch == startupEpoch,
+              serverConfig.url == startupURL,
+              activeProfileID == startupProfileID,
+              !serverConfig.effectiveForceOfflineMode else { return }
         if !pathSatisfied {
             await enterDegradedMode(reason: .noNetwork)
             return
         }
 
-        await performStartupConnectAttempts(password: password)
+        let context = StartupConnectContext(
+            url: startupURL,
+            username: startupUsername,
+            initialPassword: password,
+            authMode: startupAuthMode,
+            profileName: activeProfile?.name,
+            profileID: startupProfileID,
+            startupEpoch: startupEpoch
+        )
+        await performStartupConnectAttempts(context)
     }
 
-    private func performStartupConnectAttempts(password: String) async {
+    private struct StartupConnectContext {
+        let url: String
+        let username: String
+        let initialPassword: String
+        let authMode: AuthMode
+        let profileName: String?
+        let profileID: UUID?
+        let startupEpoch: UUID
+    }
+
+    private func performStartupConnectAttempts(_ ctx: StartupConnectContext) async {
         let allowHTTP = resolvedAllowInsecureHTTP
         for attempt in 1...2 {
+            guard activeSessionEpoch == ctx.startupEpoch,
+                  !connectionState.isOnline,
+                  serverConfig.url == ctx.url,
+                  activeProfileID == ctx.profileID,
+                  !serverConfig.effectiveForceOfflineMode else { return }
+            let attemptPassword = passwordForLoginPrefill() ?? ctx.initialPassword
             updateConnectionState(.connecting(attempt: attempt))
             do {
                 try await self.connect(
-                    url: self.serverConfig.url,
-                    username: self.serverConfig.username,
-                    password: password,
-                    authMode: self.serverConfig.authMode,
+                    url: ctx.url,
+                    username: ctx.username,
+                    password: attemptPassword,
+                    authMode: ctx.authMode,
                     allowInsecureHTTP: allowHTTP,
+                    profileName: ctx.profileName,
+                    profileID: ctx.profileID,
                     mutationFlushPolicy: .prompt(.previousSession)
                 )
                 return
+            } catch is CancellationError {
+                return
             } catch {
+                guard !connectionState.isOnline,
+                      serverConfig.url == ctx.url,
+                      activeProfileID == ctx.profileID,
+                      !serverConfig.effectiveForceOfflineMode else { return }
                 let kind = TransportErrorClassifier.classify(error)
                 if kind == .authFailure {
                     await enterDegradedMode(reason: .authRequired(error.localizedDescription))
@@ -81,45 +128,100 @@ extension AppState {
         profileID: UUID? = nil,
         mutationFlushPolicy: MutationFlushPolicy = .none
     ) async throws {
-        let epoch = advanceSessionEpoch()
+        let hadActiveSession = client != nil && connectionState.isOnline
+        let previousConnectionState = connectionState
+        let previousStorageKey = effectiveStorageKey
+        let previousProfileID = activeProfileID
         let wasOffline = connectionState.isOfflineSession
-        if !connectionState.isConnecting && !connectionState.isReconnecting {
-            updateConnectionState(.connecting(attempt: 1))
-        }
+        let probeEpoch = prepareProbeEpoch(hadActiveSession: hadActiveSession, wasOffline: wasOffline)
         do {
             let base = try normalize(url: url, allowInsecureHTTP: allowInsecureHTTP)
             let config = SubsonicConfig(
-                baseURL: base,
-                username: username,
-                password: password,
-                authMode: authMode
+                baseURL: base, username: username, password: password, authMode: authMode
             )
             let probeClient = SubsonicClient(config: config)
             try await probeClient.pingProbe(timeout: 6)
-            guard epoch == activeSessionEpoch else { throw CancellationError() }
+            try Task.checkCancellation()
+            guard probeEpoch == activeSessionEpoch else { throw CancellationError() }
             _ = try? await probeClient.getOpenSubsonicExtensions()
-            guard epoch == activeSessionEpoch else { throw CancellationError() }
+            try Task.checkCancellation()
+            guard probeEpoch == activeSessionEpoch else { throw CancellationError() }
 
+            let applyEpoch = prepareEpochForApply(
+                probeEpoch: probeEpoch,
+                config: config,
+                profileID: profileID,
+                previous: (
+                    hadActiveSession: hadActiveSession,
+                    wasOffline: wasOffline,
+                    storageKey: previousStorageKey,
+                    profileID: previousProfileID
+                )
+            )
             await applySuccessfulConnection(
                 client: probeClient,
                 config: config,
                 rawURL: url,
                 cacheEnabled: cacheEnabled,
-                allowInsecureHTTP: allowInsecureHTTP,
+                allowInsecureHTTP: allowInsecureHTTP || base.scheme?.lowercased() == "http",
                 profileName: profileName,
                 profileID: profileID,
                 wasOffline: wasOffline,
                 mutationFlushPolicy: mutationFlushPolicy,
-                epoch: epoch
+                epoch: applyEpoch
             )
         } catch {
-            guard epoch == activeSessionEpoch else { throw error }
-            if !wasOffline {
-                self.client = nil
-                self.navidrome = nil
-            }
+            guard probeEpoch == activeSessionEpoch else { throw error }
+            restoreStateAfterConnectFailure(
+                hadActiveSession: hadActiveSession,
+                wasOffline: wasOffline,
+                previousState: previousConnectionState
+            )
             throw error
         }
+    }
+
+    private func restoreStateAfterConnectFailure(
+        hadActiveSession: Bool,
+        wasOffline: Bool,
+        previousState: ConnectionState
+    ) {
+        guard !hadActiveSession else { return }
+        if !wasOffline {
+            self.client = nil
+            self.navidrome = nil
+        }
+        if !wasOffline && serverConfig.url.isEmpty {
+            updateConnectionState(.unconfigured)
+        } else {
+            updateConnectionState(previousState)
+        }
+    }
+
+    private func prepareProbeEpoch(hadActiveSession: Bool, wasOffline: Bool) -> UUID {
+        if hadActiveSession || wasOffline { return activeSessionEpoch }
+        let epoch = advanceSessionEpoch()
+        if !connectionState.isConnecting && !connectionState.isReconnecting {
+            updateConnectionState(.connecting(attempt: 1))
+        }
+        return epoch
+    }
+
+    private func prepareEpochForApply(
+        probeEpoch: UUID,
+        config: SubsonicConfig,
+        profileID: UUID?,
+        previous: (hadActiveSession: Bool, wasOffline: Bool, storageKey: String, profileID: UUID?)
+    ) -> UUID {
+        guard previous.hadActiveSession || previous.wasOffline else { return probeEpoch }
+        let applyEpoch = advanceSessionEpoch()
+        if previous.hadActiveSession {
+            let targetKey = ServerProfile.makeStorageKey(url: config.baseURL.absoluteString, username: config.username)
+            let isSwitchingProfile = targetKey != previous.storageKey
+                || (profileID != nil && profileID != previous.profileID)
+            if isSwitchingProfile { teardownActiveSession() }
+        }
+        return applyEpoch
     }
 
     private func resolveConnectionProfile(
@@ -129,25 +231,33 @@ extension AppState {
         profileName: String?,
         profileID: UUID?
     ) -> ServerProfile {
-        let storageKey = ServerProfile.makeStorageKey(url: rawURL, username: config.username)
-        let resolvedName = (profileName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? profileName!
-            : (URL(string: rawURL)?.host ?? "Navidrome")
+        let storageKey = ServerProfile.makeStorageKey(url: config.baseURL.absoluteString, username: config.username)
+        let explicitName = profileName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackName = (explicitName?.isEmpty == false)
+            ? explicitName!
+            : (config.baseURL.host ?? "Navidrome")
 
         var profile: ServerProfile
         if let profileID, let idx = serverProfiles.firstIndex(where: { $0.id == profileID }) {
             profile = serverProfiles[idx]
-            profile.name = resolvedName
+            let credentialsChanged = profile.url != rawURL || profile.username != config.username
+            if let explicitName, !explicitName.isEmpty {
+                profile.name = explicitName
+            }
             profile.url = rawURL
             profile.username = config.username
             profile.authMode = config.authMode
             profile.allowInsecureHTTP = allowInsecureHTTP
-            profile.storageKey = storageKey
+            if credentialsChanged {
+                profile.storageKey = storageKey
+            }
             profile.lastConnectedAt = Date()
             serverProfiles[idx] = profile
         } else if let idx = serverProfiles.firstIndex(where: { $0.storageKey == storageKey }) {
             profile = serverProfiles[idx]
-            profile.name = resolvedName
+            if let explicitName, !explicitName.isEmpty {
+                profile.name = explicitName
+            }
             profile.url = rawURL
             profile.username = config.username
             profile.authMode = config.authMode
@@ -157,7 +267,7 @@ extension AppState {
         } else {
             profile = ServerProfile(
                 id: profileID ?? UUID(),
-                name: resolvedName,
+                name: fallbackName,
                 url: rawURL,
                 username: config.username,
                 authMode: config.authMode,
@@ -209,6 +319,7 @@ extension AppState {
         self.client = client
         self.navidrome = newNavidrome
         self.cache = newCache
+        attachCacheEvictionHook(to: newCache)
         serverConfig = updatedConfig
 
         attachHealthHooks(to: client, navidrome: newNavidrome)
@@ -252,15 +363,7 @@ extension AppState {
         epoch: UUID
     ) async {
         guard epoch == activeSessionEpoch else { return }
-        self.smartPlaylistEngine = SmartPlaylistEngine(
-            repo: CachedLibraryRepo(
-                client: client,
-                cache: newCache,
-                localSongs: { [weak self] in self?.library.songs ?? [] }
-            )
-        )
         loadFollowedPlaylists()
-        lyrics.configureStorageScope(profile.storageKey)
         resetCacheState()
         await seedCachedStreamKeys()
         guard epoch == activeSessionEpoch else { return }
@@ -286,9 +389,12 @@ extension AppState {
     }
 
     private func persistSessionCredentials(profile: ServerProfile, password: String) {
-        if !didReadKeychainPassword || cachedKeychainPassword != password {
+        if !didReadKeychainPassword
+            || cachedKeychainAccount != profile.keychainAccount
+            || cachedKeychainPassword != password {
             try? KeychainStore.save(password: password, account: profile.keychainAccount)
         }
+        cachedKeychainAccount = profile.keychainAccount
         cachedKeychainPassword = password
         didReadKeychainPassword = true
     }
@@ -318,6 +424,22 @@ extension AppState {
         persist()
     }
 
+    var hasSuppressedWarnings: Bool {
+        serverConfig.effectiveSuppressOfflinePrompts
+            || serverConfig.effectiveSuppressOfflineActionWarning
+            || serverConfig.effectiveSuppressServerScanWarning
+            || duplicatePlaylistAction != .ask
+    }
+
+    func resetSuppressedWarnings() {
+        serverConfig.suppressOfflinePrompts = nil
+        serverConfig.suppressPendingMutations = nil
+        serverConfig.suppressOfflineActionWarning = nil
+        serverConfig.suppressServerScanWarning = nil
+        duplicatePlaylistAction = .ask
+        persist()
+    }
+
     func normalizedServerURL(from rawString: String, allowInsecureHTTP: Bool = false) throws -> URL {
         try normalize(url: rawString, allowInsecureHTTP: allowInsecureHTTP)
     }
@@ -329,10 +451,13 @@ extension AppState {
         if !isExplicit {
             string = "https://" + string
         }
-        guard let url = URL(string: string) else {
+        guard let url = URL(string: string),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != nil else {
             throw SubsonicError.invalidURL
         }
-        if url.scheme == "http" && !allowInsecureHTTP {
+        if scheme == "http" && !allowInsecureHTTP && !isExplicit {
             throw SubsonicError.insecureConnection
         }
         return url

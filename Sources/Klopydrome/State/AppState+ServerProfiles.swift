@@ -107,7 +107,6 @@ extension AppState {
         activeProfileID = profile.id
         persistProfiles()
         loadFollowedPlaylists()
-        lyrics.configureStorageScope(profile.storageKey)
 
         guard let password = passwordForProfile(profile) else {
             applyProfileToConfig(profile)
@@ -145,8 +144,10 @@ extension AppState {
     private func cancelActiveSessionTasks() {
         suspendSessionTasks(stopReconnect: true, cancelPlaybackSupport: true)
 
-        for token in downloadCancellationTokens.values {
-            token.withLock { $0 = true }
+        for tokens in downloadCancellationTokens.values {
+            for token in tokens.values {
+                token.withLock { $0 = true }
+            }
         }
         downloadWorkerTask?.cancel()
         downloadWorkerTask = nil
@@ -171,6 +172,7 @@ extension AppState {
     private func resetSessionStores() {
         CoverArtStore.shared.clearMemoryCache()
         CoverArtStore.shared.configure(client: nil, cache: nil)
+        TrackFileExporter.shared.clearEnvironment()
         MiniPlayerVariableBlurCache.shared.clear()
         clearInMemoryCaches()
         lyrics.reset()
@@ -201,10 +203,10 @@ extension AppState {
         client = nil
         navidrome = nil
         cache = nil
-        smartPlaylistEngine = nil
         healthTracker.reset()
         updateConnectionState(.unconfigured)
         cachedKeychainPassword = nil
+        cachedKeychainAccount = nil
         didReadKeychainPassword = false
 
         nav.history = []
@@ -215,22 +217,41 @@ extension AppState {
     }
 
     func deleteProfile(_ profile: ServerProfile) {
+        let wasActive = activeProfileID == profile.id
         KeychainStore.delete(account: profile.keychainAccount)
         serverProfiles.removeAll { $0.id == profile.id }
         let usernameStillUsed = serverProfiles.contains { $0.username == profile.username }
         if !usernameStillUsed {
             KeychainStore.delete(account: profile.username)
         }
+        let storageKeyInUse = serverProfiles.contains { $0.storageKey == profile.storageKey }
+        if wasActive {
+            activeProfileID = nil
+            teardownActiveSession()
+        }
         persistProfiles()
 
-        if activeProfileID == profile.id {
+        if !storageKeyInUse {
+            let cacheRoot = CacheManager.root(forServer: profile.storageKey)
+            let storeDir = SwiftDataOfflineRepository.serverDirectory(forServer: profile.storageKey, create: false)
+            Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: cacheRoot)
+                try? FileManager.default.removeItem(at: storeDir)
+            }
+        }
+
+        if wasActive {
             if let next = serverProfiles.first {
-                Task {
-                    await switchToProfile(next)
+                Task { [weak self] in
+                    guard let self else { return }
+                    while self.isSwitchingServer {
+                        try? await Task.sleep(for: .milliseconds(50))
+                    }
+                    if self.serverProfiles.contains(where: { $0.id == next.id }) {
+                        await self.switchToProfile(next)
+                    }
                 }
             } else {
-                activeProfileID = nil
-                persistProfiles()
                 disconnect()
             }
         }
@@ -240,8 +261,23 @@ extension AppState {
         if let pw = KeychainStore.password(account: profile.keychainAccount), !pw.isEmpty {
             return pw
         }
-        if let pw = KeychainStore.password(account: profile.username), !pw.isEmpty {
+        return nil
+    }
+
+    func passwordForLoginPrefill(for profile: ServerProfile? = nil) -> String? {
+        if let target = profile ?? activeProfile {
+            guard let pw = passwordForProfile(target) else { return nil }
+            cachedKeychainAccount = target.keychainAccount
+            cachedKeychainPassword = pw
+            didReadKeychainPassword = true
             return pw
+        }
+        if didReadKeychainPassword, cachedKeychainAccount == nil { return cachedKeychainPassword }
+        didReadKeychainPassword = true
+        if serverProfiles.isEmpty, !serverConfig.username.isEmpty {
+            cachedKeychainAccount = nil
+            cachedKeychainPassword = KeychainStore.password(account: serverConfig.username)
+            return cachedKeychainPassword
         }
         return nil
     }

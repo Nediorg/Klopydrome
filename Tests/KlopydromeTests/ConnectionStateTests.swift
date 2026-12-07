@@ -220,4 +220,85 @@ final class ConnectionStateTests: XCTestCase {
             SwiftDataOfflineRepository.storeURL(forServer: profile.storageKey).deletingLastPathComponent()
         )
     }
+
+    func testFailedConnectFromOfflineRestoresPreviousConnectionState() async {
+        let app = AppState()
+        app.serverConfig.url = "https://music.example.com"
+        app.serverConfig.username = "alice"
+        app.updateConnectionState(.manualOffline)
+
+        do {
+            try await app.connect(
+                url: "http://music.example.com",
+                username: "alice",
+                password: "secret",
+                authMode: .token,
+                allowInsecureHTTP: false
+            )
+            XCTFail("Expected insecure HTTP error")
+        } catch {
+            // Expected failure
+        }
+        XCTAssertEqual(app.connectionState, .manualOffline)
+
+        let degraded = ConnectionState.degraded(
+            reason: .noNetwork,
+            nextRetryAt: nil,
+            consecutiveFailures: 1
+        )
+        app.updateConnectionState(degraded)
+        do {
+            try await app.connect(
+                url: "http://music.example.com",
+                username: "alice",
+                password: "secret",
+                authMode: .token,
+                allowInsecureHTTP: false
+            )
+            XCTFail("Expected insecure HTTP error")
+        } catch {
+            // Expected failure
+        }
+        XCTAssertEqual(app.connectionState, degraded)
+    }
+
+    func testFailedReconnectFromDegradedPreservesLoadedOfflinePlaylistAndEpoch() async {
+        let app = AppState()
+        app.serverConfig.url = "https://music.example.com"
+        app.serverConfig.username = "alice"
+        let degraded = ConnectionState.degraded(
+            reason: .serverUnreachable("offline"),
+            nextRetryAt: nil,
+            consecutiveFailures: 1
+        )
+        app.updateConnectionState(degraded)
+
+        let song = SubsonicSong(id: "s1", title: "Track 1", duration: 180)
+        let summary = PlaylistSummary(id: "pl1", name: "Offline Favorites", songCount: 1)
+        var state = PlaylistLoadState(summary: summary)
+        state.songs = [song]
+        state.phase = .complete
+        app.playlistLoadStates[summary.id] = state
+
+        let epochBefore = app.activeSessionEpoch
+
+        do {
+            try await app.connect(
+                url: "http://music.example.com",
+                username: "alice",
+                password: "secret",
+                authMode: .token,
+                allowInsecureHTTP: false
+            )
+            XCTFail("Expected failed connect")
+        } catch {
+            // Expected failure
+        }
+
+        await app.enterDegradedMode(reason: .serverUnreachable("still down"))
+
+        XCTAssertEqual(app.activeSessionEpoch, epochBefore)
+        XCTAssertEqual(app.playlistLoadState(for: summary)?.songs.map(\.id), ["s1"])
+        XCTAssertEqual(app.playlistLoadState(for: summary)?.phase, .complete)
+    }
 }

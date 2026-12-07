@@ -118,7 +118,9 @@ struct ServerHealthTracker {
         switch event {
         case .success:
             reset()
-            if case .degraded = currentState {
+            if case .degraded(let reason, _, _) = currentState,
+               !reason.isAuthFailure,
+               reason != .noNetwork {
                 return .markOnline
             }
             return .remain

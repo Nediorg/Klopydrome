@@ -12,8 +12,9 @@ final class AppState {
     var cache: CacheManager?
     var offlineRepository: (any OfflineRepository)?
     var currentOfflineHost: String?
+    @ObservationIgnored var setupOfflineRepositoryTask: (host: String, epoch: UUID, task: Task<Void, Never>)?
     @ObservationIgnored var offlineMutationStore: OfflineMutationStore?
-    @ObservationIgnored var downloadCancellationTokens: [String: OSAllocatedUnfairLock<Bool>] = [:]
+    @ObservationIgnored var downloadCancellationTokens: [String: [UUID: OSAllocatedUnfairLock<Bool>]] = [:]
     var serverConfig: ServerConfig = .empty
     var serverProfiles: [ServerProfile] = []
     var activeProfileID: UUID?
@@ -40,26 +41,14 @@ final class AppState {
     var nav = NavigationState()
     var library = LibraryCache()
     private static let maxPlaylistLoadStatesCapacity = 10
-    @ObservationIgnored private var playlistLoadOrder: [String] = []
-    var playlistLoadStates: [String: PlaylistLoadState] = [:] {
-        didSet {
-            let currentKeys = Set(playlistLoadStates.keys)
-            playlistLoadOrder.removeAll { !currentKeys.contains($0) }
-            for key in playlistLoadStates.keys where !playlistLoadOrder.contains(key) {
-                playlistLoadOrder.append(key)
-            }
-            while playlistLoadOrder.count > Self.maxPlaylistLoadStatesCapacity {
-                let oldest = playlistLoadOrder.removeFirst()
-                playlistLoadStates.removeValue(forKey: oldest)
-            }
-        }
+    private var playlistLoadStateCache = BoundedCache<PlaylistLoadState>(capacity: maxPlaylistLoadStatesCapacity)
+    var playlistLoadStates: [String: PlaylistLoadState] {
+        get { playlistLoadStateCache.storage }
+        set { playlistLoadStateCache.replace(newValue) }
     }
 
     func recordPlaylistAccess(_ id: String) {
-        if let index = playlistLoadOrder.firstIndex(of: id) {
-            playlistLoadOrder.remove(at: index)
-            playlistLoadOrder.append(id)
-        }
+        playlistLoadStateCache.touch(id)
     }
     @ObservationIgnored var playlistLoadTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var playlistLoadTokens: [String: UUID] = [:]
@@ -68,12 +57,11 @@ final class AppState {
 
     func loadGenresIfNeeded() async {
         guard availableGenres.isEmpty, let client else { return }
-        if let genres = try? await client.getGenres() {
+        let epoch = activeSessionEpoch
+        if let genres = try? await client.getGenres(), activeSessionEpoch == epoch {
             availableGenres = genres
         }
     }
-
-    var smartPlaylistEngine: SmartPlaylistEngine?
 
     var connectionState: ConnectionState = .unconfigured
     @ObservationIgnored var healthTracker = ServerHealthTracker()
@@ -83,12 +71,13 @@ final class AppState {
     var isServerScanning = false
     var isFlushingOfflineMutations = false
     @ObservationIgnored var scanStatusPollingTask: Task<Void, Never>?
-    var lastForegroundRefresh: Date = .distantPast
-    var lastForegroundProbe: Date = .distantPast
+    @ObservationIgnored var lastForegroundRefresh: Date = .distantPast
+    @ObservationIgnored var lastForegroundProbe: Date = .distantPast
 
-    var cachedKeychainPassword: String?
-    var didReadKeychainPassword = false
-    var automaticPlaybackRecording: (song: SubsonicSong, temporaryURL: URL)?
+    @ObservationIgnored var cachedKeychainPassword: String?
+    @ObservationIgnored var cachedKeychainAccount: String?
+    @ObservationIgnored var didReadKeychainPassword = false
+    @ObservationIgnored var automaticPlaybackRecording: (song: SubsonicSong, temporaryURL: URL)?
 
     var isLaunching = true
 
@@ -161,13 +150,29 @@ final class AppState {
     var downloadingSongs: [SubsonicSong] = []
 
     var activeDownloadTasks: [DownloadTask] = []
-    var isProcessingDownloadQueue = false
-    var activeDownloadWorkerID: UUID?
-    var downloadWorkerTask: Task<Void, Never>?
+    @ObservationIgnored var isProcessingDownloadQueue = false
+    @ObservationIgnored var activeDownloadWorkerID: UUID?
+    @ObservationIgnored var downloadWorkerTask: Task<Void, Never>?
 
     var downloadProgress: [String: Double] = [:]
 
-    var downloadedSongs: [SubsonicSong] = []
+    var downloadedSongs: [SubsonicSong] = [] {
+        didSet {
+            cachedArtistCoverLookup = nil
+        }
+    }
+
+    struct ArtistCoverLookupKey: Equatable {
+        let downloadedCount: Int
+        let firstDownloadedID: String?
+        let lastDownloadedID: String?
+        let albumsCount: Int
+        let firstAlbumID: String?
+        let lastAlbumID: String?
+    }
+
+    @ObservationIgnored
+    var cachedArtistCoverLookup: (key: ArtistCoverLookupKey, byID: [String: String], byName: [String: String])?
 
     var overallDownloadProgress: Double? {
         var progresses: [Double] = []
@@ -244,14 +249,16 @@ final class AppState {
     @ObservationIgnored
     var activeSessionEpoch = UUID()
 
-    var currentCacheTask: Task<Void, Never>?
-    var lyricsTask: Task<Void, Never>?
-    var scrobbleTask: Task<Void, Never>?
-    var warmupTask: Task<Void, Never>?
+    @ObservationIgnored var currentCacheTask: Task<Void, Never>?
+    @ObservationIgnored var lyricsTask: Task<Void, Never>?
+    @ObservationIgnored var scrobbleTask: Task<Void, Never>?
+    @ObservationIgnored var warmupTask: Task<Void, Never>?
     @ObservationIgnored
     var queueSaveTask: Task<Void, Never>?
     @ObservationIgnored
     var queueRestoreTask: Task<Void, Never>?
+    @ObservationIgnored
+    var pendingPlayRequestTask: Task<Void, Never>?
 
     @ObservationIgnored
     var starOverrides: [String: Bool] = [:]
@@ -315,7 +322,7 @@ extension AppState {
     func handleMemoryPressure() {
         CoverArtStore.shared.clearMemoryCache()
         MiniPlayerVariableBlurCache.shared.clear()
-        clearInMemoryCaches()
+        clearInMemoryCaches(preserveActivePlaylist: true)
         let cacheManager = cache
         Task {
             await offlineRepository?.clearMemoryCache()
@@ -323,14 +330,32 @@ extension AppState {
         }
     }
 
-    func clearInMemoryCaches() {
+    func clearInMemoryCaches(preserveActivePlaylist: Bool = false) {
+        let activePlaylistID: String? = preserveActivePlaylist
+            ? (nav.history.last?.playlistID ?? nav.selectedPlaylist?.id)
+            : nil
+        let keptDetail = activePlaylistID.flatMap { library.playlistDetails[$0] }
+        let keptLoadState = activePlaylistID.flatMap { playlistLoadStates[$0] }
+
         library.albumDetails = [:]
         library.artistDetails = [:]
         library.playlistDetails = [:]
         playlistLoadStates = [:]
-        library.songs = []
-        library.songsLoaded = false
-        smartPlaylistEngine?.clearMemoryCache()
+        if let activePlaylistID {
+            if let keptDetail { library.playlistDetails[activePlaylistID] = keptDetail }
+            if let keptLoadState { playlistLoadStates[activePlaylistID] = keptLoadState }
+        }
+        for (id, task) in playlistLoadTasks where id != activePlaylistID {
+            task.cancel()
+            playlistLoadTasks.removeValue(forKey: id)
+            playlistLoadTokens.removeValue(forKey: id)
+        }
+        let preserveSongs = preserveActivePlaylist
+            && (isOfflineSession || (nav.history.isEmpty && nav.selectedPlaylist == nil && nav.selected == .songs))
+        if !preserveSongs {
+            library.songs = []
+            library.songsLoaded = false
+        }
     }
 
     func loadPersisted() {
@@ -342,23 +367,30 @@ extension AppState {
         if !serverConfig.url.isEmpty {
             let initialCache = CacheManager(rootURL: CacheManager.root(forServer: effectiveStorageKey))
             self.cache = initialCache
+            attachCacheEvictionHook(to: initialCache)
             configureCoverArt(client: nil, cache: initialCache)
         }
         applyPlaybackSettings(from: serverConfig)
     }
 
     func applyPlaybackSettings(from config: ServerConfig) {
+        let isExclusiveMPV = config.effectivePlaybackEngine == .mpv && config.effectiveAudioExclusiveMode
         player.configureCrossfade(
-            enabled: config.effectiveAutomixEnabled,
-            fadeDuration: config.effectiveAutomixFadeDuration,
-            applyToAlbums: config.effectiveAutomixApplyToAlbums
+            enabled: config.effectiveCrossfadeEnabled,
+            fadeDuration: config.effectiveCrossfadeFadeDuration,
+            applyToAlbums: config.effectiveCrossfadeApplyToAlbums
         )
         player.configureReplayGain(
-            mode: config.effectiveReplayGainMode,
+            mode: isExclusiveMPV ? .off : config.effectiveReplayGainMode,
             preampDB: config.effectiveReplayGainPreampDB
         )
-        player.configureSilenceTrim(mode: config.effectiveSilenceTrimMode)
+        player.configureSilenceTrim(mode: isExclusiveMPV ? .off : config.effectiveSilenceTrimMode)
         player.configureNextTrackPreloading(enabled: config.effectiveNextTrackPreloadingEnabled)
+        player.configureAudioOutput(
+            deviceUID: config.audioOutputDeviceUID,
+            exclusiveMode: isExclusiveMPV
+        )
+        player.configureMediaKeys(enabled: config.effectiveMediaKeysEnabled)
     }
 
     func configureCoverArt(client: SubsonicClient?, cache: CacheManager?) {
@@ -370,17 +402,23 @@ extension AppState {
         )
     }
 
-    func suspendSessionTasks(stopReconnect: Bool = true, cancelPlaybackSupport: Bool = false) {
+    func suspendSessionTasks(
+        stopReconnect: Bool = true,
+        cancelPlaybackSupport: Bool = false,
+        clearPlaylistStates: Bool = true
+    ) {
         if stopReconnect {
             stopReconnectLoop()
         }
         warmupTask?.cancel()
         warmupTask = nil
         stopScanStatusPolling()
-        cancelPlaylistLoads()
+        cancelPlaylistLoads(clearStates: clearPlaylistStates)
         lyricsTask?.cancel()
         lyricsTask = nil
         if cancelPlaybackSupport {
+            pendingPlayRequestTask?.cancel()
+            pendingPlayRequestTask = nil
             cancelAutomaticPlaybackCache()
             currentCacheTask?.cancel()
             currentCacheTask = nil
