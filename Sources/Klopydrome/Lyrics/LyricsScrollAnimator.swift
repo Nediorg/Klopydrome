@@ -13,6 +13,7 @@ struct LyricsScrollAnimator: NSViewRepresentable {
     @Binding var coordinator: LyricsScrollAnimator.Coordinator?
     var onUserScrollChange: ((Bool) -> Void)?
     var onAttach: (() -> Void)?
+    var onViewportSizeChange: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -29,6 +30,7 @@ struct LyricsScrollAnimator: NSViewRepresentable {
         context.coordinator.hostedView = nsView
         context.coordinator.onUserScrollChange = onUserScrollChange
         context.coordinator.onAttach = onAttach
+        context.coordinator.onViewportSizeChange = onViewportSizeChange
         context.coordinator.setupScrollObserversIfNeeded()
         if coordinator !== context.coordinator {
             Task { @MainActor in coordinator = context.coordinator }
@@ -57,7 +59,10 @@ struct LyricsScrollAnimator: NSViewRepresentable {
         weak var hostedView: NSView?
         var onUserScrollChange: ((Bool) -> Void)?
         var onAttach: (() -> Void)?
+        var onViewportSizeChange: (() -> Void)?
         var lineFrames: [Int: CGRect] = [:]
+
+        var isAnimating: Bool { displayLink != nil || fallbackTimer != nil }
 
         private var displayLink: CADisplayLink?
         private var fallbackTimer: Timer?
@@ -66,6 +71,8 @@ struct LyricsScrollAnimator: NSViewRepresentable {
         private var startTime: CFTimeInterval = 0
         private var duration: TimeInterval = 0.4
         private var isObservingScroll = false
+        private weak var observedClipView: NSClipView?
+        private var lastViewportSize: CGSize = .zero
 
         var scrollView: NSScrollView? { hostedView?.enclosingScrollView }
 
@@ -77,20 +84,50 @@ struct LyricsScrollAnimator: NSViewRepresentable {
         }
 
         func setupScrollObserversIfNeeded() {
-            guard !isObservingScroll, let scrollV = scrollView else { return }
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleLiveScrollStart(_:)),
-                name: NSScrollView.willStartLiveScrollNotification,
-                object: scrollV
-            )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleLiveScrollEnd(_:)),
-                name: NSScrollView.didEndLiveScrollNotification,
-                object: scrollV
-            )
-            isObservingScroll = true
+            guard let scrollV = scrollView else { return }
+            let clipView = scrollV.contentView
+            if !isObservingScroll {
+                NotificationCenter.default.addObserver(
+                    self,
+                    selector: #selector(handleLiveScrollStart(_:)),
+                    name: NSScrollView.willStartLiveScrollNotification,
+                    object: scrollV
+                )
+                NotificationCenter.default.addObserver(
+                    self,
+                    selector: #selector(handleLiveScrollEnd(_:)),
+                    name: NSScrollView.didEndLiveScrollNotification,
+                    object: scrollV
+                )
+                isObservingScroll = true
+            }
+            if observedClipView !== clipView {
+                if let previousClip = observedClipView {
+                    NotificationCenter.default.removeObserver(
+                        self,
+                        name: NSView.frameDidChangeNotification,
+                        object: previousClip
+                    )
+                }
+                observedClipView = clipView
+                lastViewportSize = clipView.bounds.size
+                clipView.postsFrameChangedNotifications = true
+                NotificationCenter.default.addObserver(
+                    self,
+                    selector: #selector(handleClipFrameDidChange(_:)),
+                    name: NSView.frameDidChangeNotification,
+                    object: clipView
+                )
+            }
+        }
+
+        @objc private func handleClipFrameDidChange(_ notification: Notification) {
+            guard let clipView = observedClipView else { return }
+            let size = clipView.bounds.size
+            guard abs(size.width - lastViewportSize.width) > 0.5
+                || abs(size.height - lastViewportSize.height) > 0.5 else { return }
+            lastViewportSize = size
+            onViewportSizeChange?()
         }
 
         @objc private func handleLiveScrollStart(_ notification: Notification) {
@@ -113,11 +150,19 @@ struct LyricsScrollAnimator: NSViewRepresentable {
                 name: NSScrollView.didEndLiveScrollNotification,
                 object: nil
             )
+            NotificationCenter.default.removeObserver(
+                self,
+                name: NSView.frameDidChangeNotification,
+                object: nil
+            )
             isObservingScroll = false
+            observedClipView = nil
+            lastViewportSize = .zero
             stopDrivers()
             hostedView = nil
             onUserScrollChange = nil
             onAttach = nil
+            onViewportSizeChange = nil
         }
 
         deinit {
@@ -128,7 +173,9 @@ struct LyricsScrollAnimator: NSViewRepresentable {
         func jump(to offsetY: CGFloat) {
             guard let scrollView, let target = clampedOrigin(for: offsetY, in: scrollView) else { return }
             stopDrivers()
+            guard abs(scrollView.contentView.bounds.origin.y - target.y) > 0.5 else { return }
             scrollView.contentView.setBoundsOrigin(target)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
         }
 
         func animate(to offsetY: CGFloat, duration: TimeInterval) {
@@ -182,6 +229,7 @@ struct LyricsScrollAnimator: NSViewRepresentable {
                 y: startOrigin.y + (targetOrigin.y - startOrigin.y) * eased
             )
             scrollView.contentView.setBoundsOrigin(origin)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
             if progress >= 1 {
                 stopDrivers()
             }

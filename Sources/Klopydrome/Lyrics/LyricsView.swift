@@ -138,7 +138,11 @@ struct LyricsView: View {
                 .onPreferenceChange(LyricsLineFrameKey.self) { newFrames in
                     lineFramesBox.frames = newFrames
                     scrollCoordinator?.lineFrames = newFrames
+                    let wasInitiallyPositioned = isInitiallyPositioned
                     positionInitiallyIfNeeded()
+                    if wasInitiallyPositioned {
+                        recenterActiveLineIfNeeded(onlyWhenIdle: true)
+                    }
                 }
                 .background(alignment: .top) {
                     LyricsScrollAnimator(
@@ -151,6 +155,9 @@ struct LyricsView: View {
                         },
                         onAttach: {
                             positionInitiallyIfNeeded()
+                        },
+                        onViewportSizeChange: {
+                            recenterActiveLineIfNeeded(onlyWhenIdle: false)
                         }
                     )
                     .frame(width: 0, height: 0)
@@ -312,6 +319,7 @@ extension LyricsView {
             animator.lineFrames = lineFramesBox.frames
         }
         let viewport = scrollView.contentView.bounds.height
+        guard viewport > 0 else { return }
         let anchorY = viewport * 0.50
         let offset = max(0, frame.midY - anchorY)
         if animated {
@@ -340,6 +348,18 @@ extension LyricsView {
         autoScrollEnabled = true
         guard let index = clockActiveIndex else { return }
         follow(to: index)
+    }
+
+    private func recenterActiveLineIfNeeded(onlyWhenIdle: Bool) {
+        guard isInitiallyPositioned,
+              autoScrollEnabled,
+              !isUserScrolling,
+              let index = clockActiveIndex,
+              let animator = scrollCoordinator else { return }
+        if onlyWhenIdle && animator.isAnimating {
+            return
+        }
+        follow(to: index, animated: false)
     }
 
     private var boundaryTaskKey: String {
