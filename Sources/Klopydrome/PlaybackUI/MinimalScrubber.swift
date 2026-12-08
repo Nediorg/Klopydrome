@@ -75,17 +75,6 @@ struct MinimalScrubber: View {
                             }
                         )
                     }
-                    .focusable()
-                    .onKeyPress(.leftArrow) {
-                        guard app.player.trackDuration > 0 else { return .ignored }
-                        app.player.skip(by: -Double(app.serverConfig.effectiveSeekStepSeconds))
-                        return .handled
-                    }
-                    .onKeyPress(.rightArrow) {
-                        guard app.player.trackDuration > 0 else { return .ignored }
-                        app.player.skip(by: Double(app.serverConfig.effectiveSeekStepSeconds))
-                        return .handled
-                    }
                     .overlay {
                         ScrubberAccessibilityOverlay()
                             .allowsHitTesting(false)

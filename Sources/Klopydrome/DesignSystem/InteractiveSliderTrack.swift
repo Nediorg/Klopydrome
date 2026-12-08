@@ -47,6 +47,7 @@ final class InteractiveSliderTrackView: NSControl {
         wantsLayer = true
     }
 
+    override var acceptsFirstResponder: Bool { false }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -143,16 +144,7 @@ final class InteractiveSliderTrackView: NSControl {
 
 extension View {
     func volumeSliderAccessibility(value: Binding<Float>) -> some View {
-        focusable()
-            .onKeyPress(.leftArrow) {
-                value.wrappedValue = max(0, value.wrappedValue - 0.05)
-                return .handled
-            }
-            .onKeyPress(.rightArrow) {
-                value.wrappedValue = min(1, value.wrappedValue + 0.05)
-                return .handled
-            }
-            .accessibilityElement(children: .ignore)
+        accessibilityElement(children: .ignore)
             .accessibilityLabel("Volume".localized)
             .accessibilityValue(Double(value.wrappedValue).formatted(.percent.precision(.fractionLength(0))))
             .accessibilityAdjustableAction { direction in
