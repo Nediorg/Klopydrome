@@ -121,11 +121,20 @@ final class ConnectionStateTests: XCTestCase {
     }
 
     func testDegradedModeSucceedsWithZeroDownloadedTracksAndPreservesNavigation() async {
-        defer { CoverArtStore.shared.configure(client: nil, cache: nil) }
         let app = AppState()
         app.serverConfig.url = "https://music.example.com"
         app.serverConfig.username = "tester"
         app.serverConfig.autoReconnectEnabled = false
+        let tempCacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("degraded-cache-\(UUID().uuidString)")
+        app.cache = CacheManager(rootURL: tempCacheDir)
+        let storeDir = SwiftDataOfflineRepository.storeURL(forServer: app.effectiveStorageKey)
+            .deletingLastPathComponent()
+        defer {
+            CoverArtStore.shared.configure(client: nil, cache: nil)
+            try? FileManager.default.removeItem(at: tempCacheDir)
+            try? FileManager.default.removeItem(at: storeDir)
+        }
         let album = SubsonicAlbum(id: "alb-1", title: "Album One")
         app.nav.history = [.album(album)]
 
@@ -208,6 +217,10 @@ final class ConnectionStateTests: XCTestCase {
             username: "alice",
             authMode: .token
         )
+        let storeDir = SwiftDataOfflineRepository.storeURL(forServer: profile.storageKey)
+            .deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+
         app.serverProfiles = [profile]
         app.activeProfileID = profile.id
         app.serverConfig.url = profile.url
@@ -217,7 +230,7 @@ final class ConnectionStateTests: XCTestCase {
         XCTAssertNotNil(store)
         XCTAssertEqual(
             store?.fileURL.deletingLastPathComponent(),
-            SwiftDataOfflineRepository.storeURL(forServer: profile.storageKey).deletingLastPathComponent()
+            storeDir
         )
     }
 
@@ -229,13 +242,13 @@ final class ConnectionStateTests: XCTestCase {
 
         do {
             try await app.connect(
-                url: "http://music.example.com",
+                url: "://",
                 username: "alice",
                 password: "secret",
                 authMode: .token,
                 allowInsecureHTTP: false
             )
-            XCTFail("Expected insecure HTTP error")
+            XCTFail("Expected invalid URL error")
         } catch {
             // Expected failure
         }
@@ -249,13 +262,13 @@ final class ConnectionStateTests: XCTestCase {
         app.updateConnectionState(degraded)
         do {
             try await app.connect(
-                url: "http://music.example.com",
+                url: "://",
                 username: "alice",
                 password: "secret",
                 authMode: .token,
                 allowInsecureHTTP: false
             )
-            XCTFail("Expected insecure HTTP error")
+            XCTFail("Expected invalid URL error")
         } catch {
             // Expected failure
         }
@@ -266,6 +279,18 @@ final class ConnectionStateTests: XCTestCase {
         let app = AppState()
         app.serverConfig.url = "https://music.example.com"
         app.serverConfig.username = "alice"
+        app.serverConfig.autoReconnectEnabled = false
+        let tempCacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("degraded-reconnect-\(UUID().uuidString)")
+        app.cache = CacheManager(rootURL: tempCacheDir)
+        let storeDir = SwiftDataOfflineRepository.storeURL(forServer: app.effectiveStorageKey)
+            .deletingLastPathComponent()
+        defer {
+            CoverArtStore.shared.configure(client: nil, cache: nil)
+            try? FileManager.default.removeItem(at: tempCacheDir)
+            try? FileManager.default.removeItem(at: storeDir)
+        }
+
         let degraded = ConnectionState.degraded(
             reason: .serverUnreachable("offline"),
             nextRetryAt: nil,
@@ -284,7 +309,7 @@ final class ConnectionStateTests: XCTestCase {
 
         do {
             try await app.connect(
-                url: "http://music.example.com",
+                url: "://",
                 username: "alice",
                 password: "secret",
                 authMode: .token,

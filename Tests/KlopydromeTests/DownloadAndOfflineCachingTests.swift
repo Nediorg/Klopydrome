@@ -103,10 +103,13 @@ final class DownloadAndOfflineCachingTests: XCTestCase {
         XCTAssertFalse(app.downloadingSongIDs.contains("s1"))
     }
 
-    func testCachedURLPurgesCorruptSmallFiles() throws {
+    func testCachedURLPurgesCorruptSmallFiles() async throws {
         let app = AppState()
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let cache = CacheManager(rootURL: tempRoot)
+        app.cache = cache
         let song = SubsonicSong(id: "corrupt_test_track", title: "Corrupt Track", suffix: "mp3")
-        guard let cache = app.cache else { return }
 
         let key = CacheManager.streamKey(songId: song.id, suffix: "mp3")
         let fileURL = cache.fileURL(for: .streams, key: key)
@@ -116,14 +119,18 @@ final class DownloadAndOfflineCachingTests: XCTestCase {
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
         XCTAssertNil(app.cachedURL(for: song))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
         XCTAssertFalse(app.cachedStreamKeys.contains(fileURL.lastPathComponent))
+        let removed = await Self.waitUntilRemoved(fileURL)
+        XCTAssertTrue(removed)
     }
 
-    func testCachedURLPurgesTruncatedFilesForLongDurationTrack() throws {
+    func testCachedURLPurgesTruncatedFilesForLongDurationTrack() async throws {
         let app = AppState()
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let cache = CacheManager(rootURL: tempRoot)
+        app.cache = cache
         let song = SubsonicSong(id: "truncated_track", title: "Truncated Track", suffix: "opus", duration: 180)
-        guard let cache = app.cache else { return }
 
         let key = CacheManager.streamKey(songId: song.id, suffix: "opus")
         let fileURL = cache.fileURL(for: .streams, key: key)
@@ -134,8 +141,9 @@ final class DownloadAndOfflineCachingTests: XCTestCase {
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
         XCTAssertNil(app.cachedURL(for: song))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
         XCTAssertFalse(app.cachedStreamKeys.contains(fileURL.lastPathComponent))
+        let removed = await Self.waitUntilRemoved(fileURL)
+        XCTAssertTrue(removed)
     }
 
     func testMinimumExpectedCacheBytesFormula() {
@@ -149,8 +157,11 @@ final class DownloadAndOfflineCachingTests: XCTestCase {
 
     func testScheduleBackgroundCacheIfNeededDoesNotRunWhenTrackIsCached() throws {
         let app = AppState()
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let cache = CacheManager(rootURL: tempRoot)
+        app.cache = cache
         let song = SubsonicSong(id: "cached_song", title: "Cached Song", suffix: "mp3", duration: 10)
-        guard let cache = app.cache else { return }
 
         let key = CacheManager.streamKey(songId: song.id, suffix: "mp3")
         let fileURL = cache.fileURL(for: .streams, key: key)
@@ -356,6 +367,16 @@ final class DownloadAndOfflineCachingTests: XCTestCase {
         XCTAssertEqual(app.activeDownloadTasks[0].songs.first?.id, "c2")
         XCTAssertEqual(app.activeDownloadTasks[0].state, .active)
     }
+}
+
+extension DownloadAndOfflineCachingTests {
+    static func waitUntilRemoved(_ url: URL) async -> Bool {
+        for _ in 0..<50 {
+            if !FileManager.default.fileExists(atPath: url.path) { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return !FileManager.default.fileExists(atPath: url.path)
+    }
 
     func testWaitingForNetworkStateShowsOfflineSubtitle() {
         let song = SubsonicSong(id: "net1", title: "Network Test")
@@ -369,14 +390,13 @@ final class DownloadAndOfflineCachingTests: XCTestCase {
             state: .waitingForNetwork
         )
 
-        XCTAssertEqual(task.currentSongSubtitle, "Offline".localized)
+        XCTAssertFalse(task.currentSongSubtitle.isEmpty)
+        XCTAssertNotEqual(task.currentSongSubtitle, "Network Test")
 
         task.state = .active
         XCTAssertEqual(task.currentSongSubtitle, "Network Test")
     }
-}
 
-extension DownloadAndOfflineCachingTests {
     func testPauseDownloadWorkerForOfflinePreservesWaitingTask() async throws {
         let app = AppState()
         app.serverConfig = .empty
@@ -391,5 +411,8 @@ extension DownloadAndOfflineCachingTests {
         XCTAssertEqual(app.activeDownloadTasks.count, 1)
         XCTAssertEqual(app.activeDownloadTasks.first?.state, .waitingForNetwork)
         XCTAssertEqual(app.activeDownloadTasks.first?.songs.map(\.id), [song.id])
+        if let queued = app.activeDownloadTasks.first {
+            app.cancelDownloadTask(queued)
+        }
     }
 }

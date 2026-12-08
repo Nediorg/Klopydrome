@@ -126,6 +126,7 @@ final class SettingsExpansionTests: XCTestCase {
 
     func testAOInitFailureDoesNotDeleteOfflineFileAndFallsBackFromExclusiveMode() {
         let player = Player()
+        defer { player.stop() }
         let song = SubsonicSong(id: "offline-1", title: "Offline Track", duration: 180)
         player.queue = [song]
         player.currentIndex = 0

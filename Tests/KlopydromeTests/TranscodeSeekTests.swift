@@ -70,6 +70,7 @@ final class TranscodeSeekTests: XCTestCase {
     @MainActor
     func testHandleMPVTimeUpdateBeforeRestartSteppedPreservesSeekRestartActive() {
         let player = Player()
+        defer { player.stop() }
         player.setEngineKindForTesting(.mpv)
         player.queue = [SubsonicSong(id: "s1", title: "S1", duration: 180)]
         player.currentSourceURL = URL(string: "http://host/rest/stream?id=abc&format=opus")
@@ -101,6 +102,7 @@ final class TranscodeSeekTests: XCTestCase {
     @MainActor
     func testSetTranscodeSeekNearEndClampsRestartOffsetAwayFromEOF() {
         let player = Player()
+        defer { player.stop() }
         player.setEngineKindForTesting(.mpv)
         player.queue = [SubsonicSong(id: "s1", title: "S1", duration: 200)]
         player.duration = 200
@@ -171,6 +173,7 @@ final class TranscodeSeekTests: XCTestCase {
     @MainActor
     func testRollingCacheDurationNeverOverridesSongAPIDurationOnTranscodeOrUnseekableStream() {
         let player = Player()
+        defer { player.stop() }
         player.setEngineKindForTesting(.mpv)
         player.queue = [SubsonicSong(id: "s1", title: "S1", duration: 210)]
         player.currentIndex = 0

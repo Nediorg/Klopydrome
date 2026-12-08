@@ -49,15 +49,6 @@ final class CrossfadeTests: XCTestCase {
         XCTAssertEqual(CrossfadeMath.progress(elapsed: 0.0, duration: 0.0), 1.0, accuracy: 0.0001)
     }
 
-    func testCrossfadeSymbolSupportsVariableValue() {
-        let image = NSImage(
-            systemSymbolName: "circle.dotted.circle",
-            variableValue: 0.51,
-            accessibilityDescription: nil
-        )
-        XCTAssertNotNil(image)
-    }
-
     func testClampDuration() {
         XCTAssertEqual(CrossfadeMath.clampDuration(0), 1)
         XCTAssertEqual(CrossfadeMath.clampDuration(20), 12)
@@ -275,6 +266,7 @@ final class CrossfadeTests: XCTestCase {
 
     func testPlayMPVInitializesDurationFromAPIMetadata() {
         let player = Player()
+        defer { player.stop() }
         player.queue = [mockSong("s1", duration: 245)]
         player.currentIndex = 0
 

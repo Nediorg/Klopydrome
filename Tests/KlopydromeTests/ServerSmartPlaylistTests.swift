@@ -225,8 +225,15 @@ final class ServerSmartPlaylistTests: XCTestCase {
     }
 
     @MainActor
-    func testSmartPlaylistsGuardedAgainstModifications() async {
+    func testSmartPlaylistsGuardedAgainstModifications() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
         let app = AppState()
+        let store = OfflineMutationStore(fileURL: tempDir.appendingPathComponent("mutations.json"))
+        app.offlineMutationStore = store
+
         let smart = PlaylistSummary(
             id: "smart-p1",
             name: "Smart Mix",
@@ -236,14 +243,23 @@ final class ServerSmartPlaylistTests: XCTestCase {
             id: "normal-p1",
             name: "Normal Mix"
         )
+        let song = SubsonicSong(id: "song-1", title: "Test", duration: 100)
+        var smartState = PlaylistLoadState(summary: smart)
+        smartState.songs = [song]
+        smartState.phase = .complete
+        app.playlistLoadStates["smart-p1"] = smartState
         app.library.playlists = [smart, normal]
 
         let task = app.queueOfflineAddToPlaylist(playlistID: "smart-p1", songIDs: ["song-1"])
         XCTAssertNil(task)
 
-        let song = SubsonicSong(id: "song-1", title: "Test", duration: 100)
-        await app.addToPlaylist([song], playlistID: "smart-p1")
-        await app.removeSongsFromPlaylist(playlistID: "smart-p1", at: [0])
+        await app.addToPlaylist([song], playlistID: "smart-p1", skipOfflineConfirm: true)
+        await app.removeSongsFromPlaylist(playlistID: "smart-p1", at: [0], skipOfflineConfirm: true)
+
+        XCTAssertEqual(app.playlistLoadStates["smart-p1"]?.songs.map(\.id), ["song-1"])
+        let mutations = await store.currentMutations()
+        XCTAssertTrue(mutations.playlists.isEmpty)
+        XCTAssertFalse(app.recentPlaylistIDs.contains("smart-p1"))
     }
 
     private static func response(for request: URLRequest, body: String) -> (HTTPURLResponse, Data) {

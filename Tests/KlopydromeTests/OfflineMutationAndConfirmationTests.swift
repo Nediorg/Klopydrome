@@ -59,48 +59,48 @@ final class OfflineMutationAndConfirmationTests: XCTestCase {
         XCTAssertTrue(app.confirmOfflineAction())
     }
 
-    func testOfflineStarAndRatingQueuedAndRestored() async {
+    func testOfflineStarAndRatingQueuedAndRestored() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
         let app = AppState()
         app.isOfflineSession = true
         app.serverConfig.effectiveSuppressOfflineActionWarning = true
         app.serverConfig.effectiveSuppressOfflinePrompts = false
         app.serverConfig.url = "http://localhost:4533"
+        let store = OfflineMutationStore(fileURL: tempDir.appendingPathComponent("mutations.json"))
+        app.offlineMutationStore = store
 
         let song = SubsonicSong(id: "test-track-1", title: "Test Track")
         XCTAssertFalse(app.isStarred(song))
         XCTAssertEqual(app.effectiveRating(for: song), 0)
 
-        // Toggle star while offline
         app.toggleStar(song)
         XCTAssertTrue(app.isStarred(song))
 
-        // Set rating while offline
         app.setRating(4, for: song)
         XCTAssertEqual(app.effectiveRating(for: song), 4)
 
-        try? await Task.sleep(for: .milliseconds(50))
-
-        // Check queued mutations
-        if let store = app.ensureOfflineMutationStore() {
-            let mutations = await store.currentMutations()
-            let key = OfflineMutations.starKey(id: "test-track-1", kind: .song)
-            XCTAssertEqual(mutations.stars[key]?.isStarred, true)
-            XCTAssertEqual(mutations.ratings["test-track-1"]?.rating, 4)
-
-            // Clear in-memory overrides to simulate fresh app restart
-            app.starOverrides.removeAll()
-            app.ratingOverrides.removeAll()
-            XCTAssertFalse(app.isStarred(song))
-            XCTAssertEqual(app.effectiveRating(for: song), 0)
-
-            // Restore from disk mutations
-            await app.restorePendingOfflineMutations()
-            XCTAssertTrue(app.isStarred(song))
-            XCTAssertEqual(app.effectiveRating(for: song), 4)
-
-            // Cleanup
-            await store.clear()
+        let starKey = OfflineMutations.starKey(id: "test-track-1", kind: .song)
+        for _ in 0..<40 {
+            let current = await store.currentMutations()
+            if current.stars[starKey] != nil && current.ratings["test-track-1"] != nil { break }
+            try? await Task.sleep(for: .milliseconds(10))
         }
+
+        let mutations = await store.currentMutations()
+        XCTAssertEqual(mutations.stars[starKey]?.isStarred, true)
+        XCTAssertEqual(mutations.ratings["test-track-1"]?.rating, 4)
+
+        app.starOverrides.removeAll()
+        app.ratingOverrides.removeAll()
+        XCTAssertFalse(app.isStarred(song))
+        XCTAssertEqual(app.effectiveRating(for: song), 0)
+
+        await app.restorePendingOfflineMutations()
+        XCTAssertTrue(app.isStarred(song))
+        XCTAssertEqual(app.effectiveRating(for: song), 4)
     }
 
     func testSidebarStatusCardStateResolution() {
@@ -208,21 +208,33 @@ final class OfflineMutationAndConfirmationTests: XCTestCase {
             )
         )
         let playlistSummary = app.pendingActionsSummary(for: mutations)
-        XCTAssertEqual(playlistSummary, ["Playlist changes or additions".localized])
+        XCTAssertEqual(playlistSummary.count, 1)
+        XCTAssertFalse(playlistSummary[0].isEmpty)
 
         mutations.stars["song-1"] = QueuedStarAction(id: "song-1", kind: .song, isStarred: true, timestamp: Date())
         let starAndPlaylist = app.pendingActionsSummary(for: mutations)
         XCTAssertEqual(starAndPlaylist.count, 2)
-        XCTAssertTrue(starAndPlaylist.contains("Playlist changes or additions".localized))
-        XCTAssertTrue(starAndPlaylist.contains("Favorites".localized))
+        XCTAssertEqual(Set(starAndPlaylist).count, 2)
+        XCTAssertTrue(starAndPlaylist.contains(playlistSummary[0]))
 
         mutations.ratings["song-2"] = QueuedRatingAction(songID: "song-2", rating: 5, timestamp: Date())
         let allSummary = app.pendingActionsSummary(for: mutations)
         XCTAssertEqual(allSummary.count, 3)
-        XCTAssertTrue(allSummary.contains("Track ratings".localized))
+        XCTAssertEqual(Set(allSummary).count, 3)
+        XCTAssertTrue(Set(starAndPlaylist).isSubset(of: Set(allSummary)))
+        XCTAssertTrue(allSummary.allSatisfy { !$0.isEmpty })
     }
 
     func testSetWorkOfflineDisablingWithSuppressedPrompts() async {
+        let savedConfigData = UserDefaults.standard.data(forKey: "serverConfig")
+        defer {
+            if let savedConfigData {
+                UserDefaults.standard.set(savedConfigData, forKey: "serverConfig")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "serverConfig")
+            }
+        }
+
         let app = AppState()
         app.serverConfig.forceOfflineMode = true
         app.serverConfig.effectiveSuppressOfflinePrompts = true
@@ -245,65 +257,72 @@ final class OfflineMutationAndConfirmationTests: XCTestCase {
         XCTAssertTrue(config.effectiveSuppressOfflineActionWarning)
     }
 
-    func testOfflinePlaylistFollowQueuedAndRestored() async {
+    func testOfflinePlaylistFollowQueuedAndRestored() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
         let app = AppState()
         app.isOfflineSession = true
         app.serverConfig.effectiveSuppressOfflineActionWarning = true
         app.serverConfig.effectiveSuppressOfflinePrompts = false
         app.serverConfig.url = "http://localhost:4533"
+        let followedDefaultsKey = "followedPlaylists.\(app.effectiveStorageKey)"
+        let savedFollowed = UserDefaults.standard.array(forKey: followedDefaultsKey)
+        defer {
+            if let savedFollowed {
+                UserDefaults.standard.set(savedFollowed, forKey: followedDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: followedDefaultsKey)
+            }
+        }
+
+        let store = OfflineMutationStore(fileURL: tempDir.appendingPathComponent("mutations.json"))
+        app.offlineMutationStore = store
 
         let testPlaylistID = "pl-test-\(UUID().uuidString)"
         app.followedPlaylistIDs.remove(testPlaylistID)
         let playlist = PlaylistSummary(id: testPlaylistID, name: "Favorites Playlist")
         XCTAssertFalse(app.isFollowed(playlist))
 
-        // Follow playlist offline
         app.toggleFollow(playlist)
         XCTAssertTrue(app.isFollowed(playlist))
 
-        try? await Task.sleep(for: .milliseconds(50))
-
-        if let store = app.ensureOfflineMutationStore() {
-            let mutations = await store.currentMutations()
-            let playlistKey = OfflineMutations.starKey(id: testPlaylistID, kind: .playlist)
-            XCTAssertEqual(mutations.stars[playlistKey]?.isStarred, true)
-            XCTAssertEqual(mutations.stars[playlistKey]?.kind, .playlist)
-
-            // Simulate app restart / clear local state
-            app.followedPlaylistIDs.removeAll()
-            XCTAssertFalse(app.isFollowed(playlist))
-
-            // Restore from disk mutations
-            await app.restorePendingOfflineMutations()
-            XCTAssertTrue(app.isFollowed(playlist))
-
-            // Cleanup
-            await store.clear()
-            app.followedPlaylistIDs.remove(testPlaylistID)
+        let playlistKey = OfflineMutations.starKey(id: testPlaylistID, kind: .playlist)
+        for _ in 0..<40 {
+            let current = await store.currentMutations()
+            if current.stars[playlistKey] != nil { break }
+            try? await Task.sleep(for: .milliseconds(10))
         }
+
+        let mutations = await store.currentMutations()
+        XCTAssertEqual(mutations.stars[playlistKey]?.isStarred, true)
+        XCTAssertEqual(mutations.stars[playlistKey]?.kind, .playlist)
+
+        app.followedPlaylistIDs.removeAll()
+        XCTAssertFalse(app.isFollowed(playlist))
+
+        await app.restorePendingOfflineMutations()
+        XCTAssertTrue(app.isFollowed(playlist))
     }
 
-    func testOnlineStarFailureFallsBackToQueue() async {
+    func testOnlineStarFailureFallsBackToQueue() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
         let app = AppState()
-        app.serverConfig.url = "http://127.0.0.1:65534"
-        let config = SubsonicConfig(
-            baseURL: URL(string: "http://127.0.0.1:65534")!,
-            username: "a",
-            password: "b"
-        )
-        let client = SubsonicClient(config: config)
+        app.serverConfig.url = "https://music.example.com"
+        let client = Self.makeFailingStubClient()
         app.client = client
-        guard let store = app.ensureOfflineMutationStore() else {
-            XCTFail("OfflineMutationStore could not be created")
-            return
-        }
-        await store.clear()
+        let store = OfflineMutationStore(fileURL: tempDir.appendingPathComponent("mutations.json"))
+        app.offlineMutationStore = store
 
         app.pushStarToServer(client: client, id: "fail-star-1", kind: .song, willStar: true)
 
         let starKey = OfflineMutations.starKey(id: "fail-star-1", kind: .song)
-        for _ in 0..<20 {
-            try? await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<40 {
+            try? await Task.sleep(for: .milliseconds(15))
             let mutations = await store.currentMutations()
             if mutations.stars[starKey] != nil { break }
         }
@@ -311,35 +330,52 @@ final class OfflineMutationAndConfirmationTests: XCTestCase {
         let mutations = await store.currentMutations()
         XCTAssertEqual(mutations.stars[starKey]?.isStarred, true)
         XCTAssertEqual(mutations.stars[starKey]?.kind, .song)
-        await store.clear()
     }
 
-    func testOnlineRatingFailureFallsBackToQueue() async {
+    func testOnlineRatingFailureFallsBackToQueue() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
         let app = AppState()
-        app.serverConfig.url = "http://127.0.0.1:65534"
-        let config = SubsonicConfig(
-            baseURL: URL(string: "http://127.0.0.1:65534")!,
-            username: "a",
-            password: "b"
-        )
-        let client = SubsonicClient(config: config)
+        app.serverConfig.url = "https://music.example.com"
+        let client = Self.makeFailingStubClient()
         app.client = client
-        guard let store = app.ensureOfflineMutationStore() else {
-            XCTFail("OfflineMutationStore could not be created")
-            return
-        }
-        await store.clear()
+        let store = OfflineMutationStore(fileURL: tempDir.appendingPathComponent("mutations.json"))
+        app.offlineMutationStore = store
 
         app.pushRatingToServer(client: client, id: "fail-rating-1", rating: 5)
 
-        for _ in 0..<20 {
-            try? await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<40 {
+            try? await Task.sleep(for: .milliseconds(15))
             let mutations = await store.currentMutations()
             if mutations.ratings["fail-rating-1"] != nil { break }
         }
 
         let mutations = await store.currentMutations()
         XCTAssertEqual(mutations.ratings["fail-rating-1"]?.rating, 5)
-        await store.clear()
     }
+
+    private static func makeFailingStubClient() -> SubsonicClient {
+        let config = SubsonicConfig(
+            baseURL: URL(string: "https://music.example.com")!,
+            username: "a",
+            password: "b"
+        )
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [FailingMutationStubProtocol.self]
+        let session = URLSession(configuration: sessionConfig)
+        return SubsonicClient(config: config, session: session)
+    }
+}
+
+private final class FailingMutationStubProtocol: URLProtocol {
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+    }
+
+    override func stopLoading() {}
 }

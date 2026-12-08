@@ -104,7 +104,8 @@ final class CachePerformanceTests: XCTestCase {
     @MainActor
     func testQuickLookCoverDoesNotEagerlyWriteTempFileOnAssign() throws {
         let coverID = "ql-lazy-\(UUID().uuidString)"
-        let tempURL = CoverArtStore.tempCoversDirectory.appendingPathComponent("cover-\(coverID).jpg")
+        let safeName = "cover-\(CacheManager.coverKey(coverArt: coverID, size: 1000)).jpg"
+        let tempURL = CoverArtStore.tempCoversDirectory.appendingPathComponent(safeName)
         try? FileManager.default.removeItem(at: tempURL)
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
@@ -112,6 +113,8 @@ final class CachePerformanceTests: XCTestCase {
         view.coverArt = coverID
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path))
+        let existing = (try? FileManager.default.contentsOfDirectory(atPath: CoverArtStore.tempCoversDirectory.path)) ?? []
+        XCTAssertFalse(existing.contains { $0.contains(coverID) })
     }
 
     func testSwiftDataTargetedDownloadLinkingAndPlaylistMatching() async throws {

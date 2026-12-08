@@ -265,6 +265,12 @@ final class MPVPlaybackEngine {
         activeEntryID = active
         appendedEntryID = appended
     }
+
+    func propertyStringForTesting(_ name: String) -> String? {
+        guard let mpv, let raw = mpv_get_property_string(mpv, name) else { return nil }
+        defer { mpv_free(raw) }
+        return String(cString: raw)
+    }
     #endif
 
     func configureStreamRecord(_ url: URL?) {

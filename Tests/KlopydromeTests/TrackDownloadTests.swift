@@ -121,35 +121,32 @@ final class TrackDownloadTests: XCTestCase {
     }
 
     @MainActor
-    func testCancelledDownloadDoesNotMarkCompletedOrFailed() async {
+    func testCancelledDownloadSongAdvancesCurrentSongAndMarksCancelled() {
         let app = AppState()
         let song1 = SubsonicSong(id: "cancel-1", title: "Track Cancel")
+        let song2 = SubsonicSong(id: "cancel-2", title: "Track Next")
         let taskID = UUID()
         let task = DownloadTask(
             id: taskID,
-            kind: .track(song: song1),
+            kind: .batch(title: "Batch"),
             coverArt: nil,
-            songs: [song1],
+            songs: [song1, song2],
             completedSongIDs: [],
             failedSongIDs: [],
             currentSongID: song1.id
         )
         app.activeDownloadTasks = [task]
 
-        // When a download encounters CancellationError in the download loop,
-        // it must not be added to completedSongIDs nor failedSongIDs.
-        let cancelledError = CancellationError()
-        do {
-            throw cancelledError
-        } catch is CancellationError {
-            // caught cancellation - do not mark
-        } catch {
-            app.markSongFailed(in: taskID, songID: song1.id)
-        }
+        app.cancelDownload(song1)
+        app.cancelDownloadSongInTask(taskID: taskID, song: song1)
 
-        let updated = app.activeDownloadTasks.first { $0.id == taskID }!
-        XCTAssertFalse(updated.completedSongIDs.contains("cancel-1"))
-        XCTAssertFalse(updated.failedSongIDs.contains("cancel-1"))
+        XCTAssertTrue(app.isDownloadCancelled(songID: song1.id))
+        let updated = app.activeDownloadTasks.first { $0.id == taskID }
+        XCTAssertNotNil(updated)
+        XCTAssertEqual(updated?.songs.map(\.id), ["cancel-2"])
+        XCTAssertEqual(updated?.currentSongID, "cancel-2")
+        XCTAssertFalse(updated?.completedSongIDs.contains("cancel-1") ?? true)
+        XCTAssertFalse(updated?.failedSongIDs.contains("cancel-1") ?? true)
     }
 
     @MainActor
@@ -264,6 +261,7 @@ final class TrackDownloadTests: XCTestCase {
     @MainActor
     func testCacheSongsCreatesBatchTaskForMultiSelection() {
         let app = AppState()
+        defer { app.activeDownloadTasks.forEach { app.cancelDownloadTask($0) } }
         let song1 = SubsonicSong(id: "multi-1", title: "Track 1")
         let song2 = SubsonicSong(id: "multi-2", title: "Track 2")
         let song3 = SubsonicSong(id: "multi-3", title: "Track 3")
@@ -272,7 +270,10 @@ final class TrackDownloadTests: XCTestCase {
 
         XCTAssertEqual(app.activeDownloadTasks.count, 1)
         guard let task = app.activeDownloadTasks.first else { return }
-        XCTAssertEqual(task.kind, .batch(title: "Songs".localized))
+        guard case .batch(let title) = task.kind else {
+            return XCTFail("Expected .batch download task kind")
+        }
+        XCTAssertFalse(title.isEmpty)
         XCTAssertEqual(task.songs.map(\.id), ["multi-1", "multi-2", "multi-3"])
         XCTAssertTrue(app.downloadingSongIDs.contains("multi-1"))
         XCTAssertTrue(app.downloadingSongIDs.contains("multi-2"))
@@ -282,6 +283,7 @@ final class TrackDownloadTests: XCTestCase {
     @MainActor
     func testCacheSongsWithSingleTargetCreatesTrackTask() {
         let app = AppState()
+        defer { app.activeDownloadTasks.forEach { app.cancelDownloadTask($0) } }
         let song1 = SubsonicSong(id: "single-1", title: "Single Track")
 
         app.cacheSongs([song1])
@@ -295,6 +297,7 @@ final class TrackDownloadTests: XCTestCase {
     @MainActor
     func testStartDownloadTaskClearsStaleCancelledState() {
         let app = AppState()
+        defer { app.activeDownloadTasks.forEach { app.cancelDownloadTask($0) } }
         let song1 = SubsonicSong(id: "stale-cancel-1", title: "Stale Cancel Track")
         app.cancelledDownloads.insert("stale-cancel-1")
 

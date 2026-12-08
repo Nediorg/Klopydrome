@@ -63,6 +63,7 @@ final class MPVEngineTests: XCTestCase {
     func testSilenceTrimDoesNotCrashMPV() async throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["CI"] != nil)
         let engine = MPVPlaybackEngine()
+        defer { engine.stop() }
         engine.silenceTrimMode = .light
         var failureMessage: String?
         engine.onFailure = { msg in
@@ -234,6 +235,7 @@ final class MPVEngineTests: XCTestCase {
     func testSilenceTrimModeAppliedOnInitialEnsureMpv() async throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["CI"] != nil)
         let engine = MPVPlaybackEngine()
+        defer { engine.stop() }
         engine.silenceTrimMode = .light
         let fixtureURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -241,8 +243,7 @@ final class MPVEngineTests: XCTestCase {
             .appendingPathComponent("NavidromeClientTests/Fixtures/sine300.opus")
 
         try await engine.load(url: fixtureURL)
-        XCTAssertEqual(engine.silenceTrimMode, .light)
-        engine.stop()
+        XCTAssertTrue(engine.propertyStringForTesting("af")?.contains("silenceremove") == true)
     }
 
     func testSkipToAppendedTrackRealOpusUpdatesEntryIDAndDuration() async throws {
