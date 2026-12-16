@@ -59,6 +59,8 @@ public final class NavidromeAPI: @unchecked Sendable {
     private let password: String
 
     private let lock = NSLock()
+    private let isSSO: Bool
+    private let cookieJar: SSOSessionCookieJar?
     private var _token: String?
     private var _tokenGeneration: UInt64 = 0
     private var _loginTask: (id: UUID, task: Task<(token: String, generation: UInt64), Error>)?
@@ -85,6 +87,8 @@ public final class NavidromeAPI: @unchecked Sendable {
         baseURL: URL,
         username: String,
         password: String,
+        ssoCredentials: SSOSessionCredentials? = nil,
+        cookieJar: SSOSessionCookieJar? = nil,
         session: URLSession? = nil,
         userAgent: String = "Klopydrome/1.16.1"
     ) {
@@ -92,8 +96,18 @@ public final class NavidromeAPI: @unchecked Sendable {
         self.ownsSession = session == nil
         self.username = username
         self.password = password
+        let resolvedJar = cookieJar ?? ssoCredentials.map { SSOSessionCookieJar(serverURL: baseURL, credentials: $0) }
+        self.cookieJar = resolvedJar
+        self.isSSO = ssoCredentials != nil || cookieJar != nil
+        self._token = ssoCredentials?.jwtToken ?? cookieJar?.snapshot().jwtToken
         let resolvedSession = session ?? TransportHooks.makeDefaultSession(userAgent: userAgent)
         self.session = resolvedSession
+        let transportHooks = SSOSessionCookieJar.makeHTTPTransportHooks(
+            jar: resolvedJar,
+            isSSO: isSSO,
+            expectedHost: baseURL.host,
+            authError: { NavidromeAPIError.unauthorized }
+        )
         self.transport = HTTPTransport(
             session: resolvedSession,
             hooks: hooks,
@@ -108,7 +122,9 @@ public final class NavidromeAPI: @unchecked Sendable {
                     return nil
                 },
                 sanitizeError: { $0 }
-            )
+            ),
+            requestDecorator: transportHooks.decorator,
+            responseInspector: transportHooks.inspector
         )
     }
 
@@ -124,6 +140,11 @@ public final class NavidromeAPI: @unchecked Sendable {
 
     private func acquireTokenSnapshot() async throws -> (token: String, generation: UInt64) {
         if let existing = tokenSnapshot() { return existing }
+        if isSSO {
+            let error = NavidromeAPIError.unauthorized
+            hooks.reportError(error)
+            throw error
+        }
         if isCircuitOpen?() == true { throw NavidromeAPIError.offline }
         let task = acquireLoginTask()
         return try await task.value
@@ -227,16 +248,18 @@ public final class NavidromeAPI: @unchecked Sendable {
 
     private func completeLogin(with newToken: String) -> (token: String, generation: UInt64) {
         lock.lock()
-        defer { lock.unlock() }
         _token = newToken
         _tokenGeneration &+= 1
-        return (newToken, _tokenGeneration)
+        let snapshot = (newToken, _tokenGeneration)
+        lock.unlock()
+        cookieJar?.updateJWT(newToken)
+        return snapshot
     }
 
     private func tokenSnapshot() -> (token: String, generation: UInt64)? {
         lock.lock()
         defer { lock.unlock() }
-        guard let current = _token else { return nil }
+        guard let current = _token, !current.isEmpty else { return nil }
         return (current, _tokenGeneration)
     }
 
@@ -410,6 +433,7 @@ extension NavidromeAPI {
             : trimmed
         if !stripped.isEmpty {
             rotateToken(stripped, expectedGeneration: expectedGeneration)
+            cookieJar?.updateJWT(stripped)
         }
     }
 
@@ -436,9 +460,7 @@ extension NavidromeAPI {
             if let msg = json["message"] as? String, !msg.isEmpty { return msg }
         }
         if let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !text.isEmpty, text.count < 300, !text.hasPrefix("<") {
-            return text
-        }
+           !text.isEmpty, text.count < 300, !text.hasPrefix("<") { return text }
         return nil
     }
 }
@@ -452,31 +474,18 @@ public struct NdShare: Decodable, Sendable {
 }
 
 public enum NavidromeAPIError: LocalizedError, Sendable {
-    case invalidRequest
-    case invalidResponse
-    case unauthorized
-    case offline
+    case invalidRequest, invalidResponse, unauthorized, offline
     case http(statusCode: Int, message: String? = nil)
 
     public var errorDescription: String? {
         switch self {
         case .invalidRequest: return NSLocalizedString("Couldn't build the request.", comment: "NavidromeAPIError")
         case .invalidResponse: return NSLocalizedString("Unexpected server response.", comment: "NavidromeAPIError")
-        case .unauthorized:
-            return NSLocalizedString(
-                "Couldn't sign in to the server.",
-                comment: "NavidromeAPIError"
-            )
-        case .offline:
-            return NSLocalizedString("Server is currently offline.", comment: "NavidromeAPIError")
+        case .unauthorized: return NSLocalizedString("Couldn't sign in to the server.", comment: "NavidromeAPIError")
+        case .offline: return NSLocalizedString("Server is currently offline.", comment: "NavidromeAPIError")
         case .http(let code, let message):
-            if let message, !message.isEmpty {
-                return message
-            }
-            return String(
-                format: NSLocalizedString("Server error (HTTP %lld).", comment: "NavidromeAPIError"),
-                code
-            )
+            if let message, !message.isEmpty { return message }
+            return String(format: NSLocalizedString("Server error (HTTP %lld).", comment: "NavidromeAPIError"), code)
         }
     }
 }

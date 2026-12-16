@@ -64,6 +64,8 @@ final class TransportHooks: @unchecked Sendable {
         configuration.waitsForConnectivity = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
         configuration.httpAdditionalHeaders = ["User-Agent": userAgent]
         return URLSession(configuration: configuration)
     }
@@ -133,6 +135,8 @@ public enum TransportErrorClassifier {
         switch error {
         case .offline:
             return .cancelled
+        case .authRequired:
+            return .authFailure
         case .http(let status):
             return classifyHTTPStatus(status)
         case .server(let code, _):

@@ -4,6 +4,7 @@ public enum SubsonicError: Error, LocalizedError, Equatable, Sendable {
     case invalidURL
     case insecureConnection
     case offline
+    case authRequired
     case http(status: Int)
     case server(code: Int, message: String)
     case decoding(description: String)
@@ -19,6 +20,8 @@ public enum SubsonicError: Error, LocalizedError, Equatable, Sendable {
             )
         case .offline:
             return NSLocalizedString("Server is currently offline.", comment: "SubsonicError")
+        case .authRequired:
+            return NSLocalizedString("Session expired. Sign in again.", comment: "SubsonicError")
         case .http(let status):
             return String(
                 format: NSLocalizedString("HTTP error %lld.", comment: "SubsonicError"),

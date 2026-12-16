@@ -28,6 +28,8 @@ struct HTTPTransport: Sendable {
     let session: URLSession
     let hooks: TransportHooks
     let adapter: ErrorAdapter
+    var requestDecorator: (@Sendable (inout URLRequest) -> Void)?
+    var responseInspector: (@Sendable (HTTPURLResponse, Data) -> Error?)?
 
     func send(
         _ request: URLRequest,
@@ -62,12 +64,17 @@ struct HTTPTransport: Sendable {
         _ request: URLRequest,
         ignoredStatuses: Set<Int>
     ) async throws -> Response {
-        let (data, response) = try await session.data(for: request)
+        var prepared = request
+        requestDecorator?(&prepared)
+        let (data, response) = try await session.data(for: prepared)
         let httpResponse = response as? HTTPURLResponse
         if httpResponse == nil, let invalidResponseError = adapter.invalidResponseError {
             throw invalidResponseError()
         }
         if let httpResponse {
+            if let overrideError = responseInspector?(httpResponse, data) {
+                throw overrideError
+            }
             let status = httpResponse.statusCode
             if !(200..<300).contains(status), !ignoredStatuses.contains(status) {
                 throw adapter.httpError(status, data)

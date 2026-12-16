@@ -4,6 +4,7 @@ import CryptoKit
 public enum AuthMode: String, Codable, CaseIterable, Sendable {
     case token
     case passwordMD5
+    case sso
 }
 
 public struct SubsonicConfig: Equatable, Sendable {
@@ -11,17 +12,20 @@ public struct SubsonicConfig: Equatable, Sendable {
     public var username: String
     public var password: String
     public var authMode: AuthMode
+    public var ssoCredentials: SSOSessionCredentials?
     public var clientName: String
     public var apiVersion: String
 
     public init(baseURL: URL, username: String, password: String,
                 authMode: AuthMode = .token,
+                ssoCredentials: SSOSessionCredentials? = nil,
                 clientName: String = "Klopydrome",
                 apiVersion: String = "1.16.1") {
         self.baseURL = baseURL
         self.username = username
         self.password = password
         self.authMode = authMode
+        self.ssoCredentials = ssoCredentials
         self.clientName = clientName
         self.apiVersion = apiVersion
     }
@@ -42,6 +46,7 @@ public final class SubsonicClient: @unchecked Sendable {
     private var _isOpenSubsonic: Bool?
     private let hooks = TransportHooks()
     private let transport: HTTPTransport
+    public let cookieJar: SSOSessionCookieJar?
     private let stateLock = NSLock()
 
     public var onHealthEvent: (@Sendable (TransportHealthEvent) -> Void)? {
@@ -52,6 +57,14 @@ public final class SubsonicClient: @unchecked Sendable {
     public var isCircuitOpen: (@Sendable () -> Bool)? {
         get { hooks.isCircuitOpen }
         set { hooks.isCircuitOpen = newValue }
+    }
+
+    public func setOnSSOCredentialsUpdated(_ handler: (@Sendable (SSOSessionCredentials) -> Void)?) {
+        cookieJar?.setOnCredentialsUpdated(handler)
+    }
+
+    public func cookieHeader(for url: URL) -> String? {
+        cookieJar?.cookieHeader(for: url)
     }
 
     public var supportedExtensions: Set<String> { stateLock.withLock { _supportedExtensions } }
@@ -92,9 +105,13 @@ public final class SubsonicClient: @unchecked Sendable {
     public init(config: SubsonicConfig, session: URLSession? = nil) {
         self.config = config
         self.ownsSession = session == nil
-        let salt = Self.randomSalt(length: 16)
+        let jar = config.authMode == .sso
+            ? config.ssoCredentials.map { SSOSessionCookieJar(serverURL: config.baseURL, credentials: $0) }
+            : nil
+        self.cookieJar = jar
+
+        let (salt, token) = Self.resolveSessionTokenAndSalt(config: config)
         self.sessionSalt = salt
-        let token = Self.md5Hex("\(config.password)\(salt)")
         self.sessionToken = token
         self._cachedAuthItems = Self.buildAuthQueryItems(config: config, salt: salt, token: token)
 
@@ -103,6 +120,12 @@ public final class SubsonicClient: @unchecked Sendable {
             resourceTimeout: 3600
         )
         self.session = resolvedSession
+        let transportHooks = SSOSessionCookieJar.makeHTTPTransportHooks(
+            jar: jar,
+            isSSO: config.authMode == .sso,
+            expectedHost: config.baseURL.host,
+            authError: { SubsonicError.authRequired }
+        )
         self.transport = HTTPTransport(
             session: resolvedSession,
             hooks: hooks,
@@ -115,7 +138,9 @@ public final class SubsonicClient: @unchecked Sendable {
                     return nil
                 },
                 sanitizeError: { SubsonicClient.redactCredentials(in: $0) }
-            )
+            ),
+            requestDecorator: transportHooks.decorator,
+            responseInspector: transportHooks.inspector
         )
     }
 
@@ -128,33 +153,24 @@ public final class SubsonicClient: @unchecked Sendable {
     public func rotateSessionCredentials() {
         stateLock.lock()
         defer { stateLock.unlock() }
-        let salt = Self.randomSalt(length: 16)
-        let token = Self.md5Hex("\(config.password)\(salt)")
-        self.sessionSalt = salt
-        self.sessionToken = token
-        self._cachedAuthItems = Self.buildAuthQueryItems(config: config, salt: salt, token: token)
+        if config.authMode == .sso, let latest = cookieJar?.snapshot() {
+            sessionSalt = latest.subsonicSalt
+            sessionToken = latest.subsonicToken
+            _cachedAuthItems = Self.buildAuthQueryItems(
+                config: config,
+                salt: latest.subsonicSalt,
+                token: latest.subsonicToken
+            )
+            return
+        }
+        let (salt, token) = Self.resolveSessionTokenAndSalt(config: config)
+        sessionSalt = salt
+        sessionToken = token
+        _cachedAuthItems = Self.buildAuthQueryItems(config: config, salt: salt, token: token)
     }
-
-    // MARK: - Auth
 
     var authQueryItems: [URLQueryItem] {
         stateLock.withLock { _cachedAuthItems }
-    }
-
-    private static func buildAuthQueryItems(
-        config: SubsonicConfig,
-        salt: String,
-        token: String
-    ) -> [URLQueryItem] {
-        var items = [URLQueryItem(name: "u", value: config.username)]
-        switch config.authMode {
-        case .token:
-            items.append(URLQueryItem(name: "t", value: token))
-            items.append(URLQueryItem(name: "s", value: salt))
-        case .passwordMD5:
-            items.append(URLQueryItem(name: "p", value: "enc:\(Self.hexEncodedUTF8(config.password))"))
-        }
-        return items
     }
 
     static func hexEncodedUTF8(_ string: String) -> String {
@@ -271,6 +287,11 @@ public final class SubsonicClient: @unchecked Sendable {
             return envelope
         } catch {
             if TransportErrorClassifier.isProxyErrorHTML(data, contentType: contentType) {
+                if config.authMode == .sso {
+                    let ssoError = SubsonicError.authRequired
+                    reportHealth(.failure(.authFailure, message: ssoError.localizedDescription))
+                    throw ssoError
+                }
                 reportHealth(.failure(.serverError(502), message: error.localizedDescription))
             } else {
                 hooks.reportError(error)
@@ -384,5 +405,40 @@ extension SubsonicClient {
         guard changed else { return nil }
         comps.queryItems = redactedItems
         return comps.url
+    }
+}
+
+extension SubsonicClient {
+    static func resolveSessionTokenAndSalt(config: SubsonicConfig) -> (salt: String, token: String) {
+        if config.authMode == .sso {
+            return (
+                config.ssoCredentials?.subsonicSalt ?? "",
+                config.ssoCredentials?.subsonicToken ?? ""
+            )
+        }
+        let salt = randomSalt(length: 16)
+        let token = md5Hex("\(config.password)\(salt)")
+        return (salt, token)
+    }
+
+    static func buildAuthQueryItems(
+        config: SubsonicConfig,
+        salt: String,
+        token: String
+    ) -> [URLQueryItem] {
+        var items = [URLQueryItem(name: "u", value: config.username)]
+        switch config.authMode {
+        case .token:
+            items.append(URLQueryItem(name: "t", value: token))
+            items.append(URLQueryItem(name: "s", value: salt))
+        case .passwordMD5:
+            items.append(URLQueryItem(name: "p", value: "enc:\(hexEncodedUTF8(config.password))"))
+        case .sso:
+            if !token.isEmpty && !salt.isEmpty {
+                items.append(URLQueryItem(name: "t", value: token))
+                items.append(URLQueryItem(name: "s", value: salt))
+            }
+        }
+        return items
     }
 }
