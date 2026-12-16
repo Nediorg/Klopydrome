@@ -30,12 +30,21 @@ for tool in nasm meson ninja cmake pkg-config wget git xcodebuild xcrun zip; do
     fi
 done
 
+PACKAGE_TEMP_DIR=""
+cleanup_package_temp() {
+    if [ -n "${PACKAGE_TEMP_DIR:-}" ]; then
+        rm -rf "$PACKAGE_TEMP_DIR"
+        PACKAGE_TEMP_DIR=""
+    fi
+}
+trap cleanup_package_temp EXIT
+
 package_framework() {
     local sdk clang arch temp
     sdk="$(xcrun --sdk macosx --show-sdk-path)"
     clang="$(xcrun --sdk macosx --find clang)"
-    temp="$(mktemp -d "${TMPDIR:-/tmp}/klopydrome-mpvkit.XXXXXX")"
-    trap 'rm -rf "$temp"' RETURN EXIT
+    PACKAGE_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/klopydrome-mpvkit.XXXXXX")"
+    temp="$PACKAGE_TEMP_DIR"
 
     for arch in arm64 x86_64; do
         local archives=(
@@ -65,7 +74,6 @@ package_framework() {
         for archive in "${archives[@]}"; do
             test -f "$archive" || {
                 printf 'error: expected archive is missing: %s\n' "$archive" >&2
-                rm -rf "$temp"
                 exit 1
             }
         done
@@ -105,7 +113,7 @@ package_framework() {
         cd "$XCFRAMEWORK_DIR"
         zip -qry "$RELEASE_DIR/Libmpv.xcframework.zip" Libmpv.xcframework
     )
-    rm -rf "$temp"
+    cleanup_package_temp
 }
 
 case "${1:-}" in
