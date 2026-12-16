@@ -49,7 +49,15 @@ extension AppState {
         }
         guard let remoteURL else { return }
 
-        Task { await TrackDownload.transfer(remoteURL, to: destinationURL, metadata: exportMetadata) }
+        let cookieHeader = client.cookieHeader(for: remoteURL)
+        Task {
+            await TrackDownload.transfer(
+                remoteURL,
+                to: destinationURL,
+                cookieHeader: cookieHeader,
+                metadata: exportMetadata
+            )
+        }
     }
 
     private func exportCachedOfflineTrack(from localURL: URL, to chosenURL: URL, song: SubsonicSong) {
@@ -108,6 +116,7 @@ extension AppState {
             try await TrackDownload.streamToFile(
                 url: url,
                 destination: temp,
+                cookieHeader: client?.cookieHeader(for: url),
                 minimumExpectedBytes: Int64(Self.minimumExpectedCacheBytes(for: song)),
                 validateAudioFile: true,
                 isCancelled: { @Sendable in token.withLock { $0 } },

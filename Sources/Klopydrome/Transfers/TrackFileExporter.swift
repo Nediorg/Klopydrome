@@ -72,7 +72,13 @@ final class TrackFileExporter: Sendable {
         }
         let env = environment.withLock { $0 }
         let metadata = await env?.metadataResolver?(songID)
-        try await TrackDownload.transferFile(remoteURL, to: destinationURL, metadata: metadata)
+        let cookieHeader = env?.client?.cookieHeader(for: remoteURL)
+        try await TrackDownload.transferFile(
+            remoteURL,
+            to: destinationURL,
+            cookieHeader: cookieHeader,
+            metadata: metadata
+        )
     }
 
     private func cachedFileURL(

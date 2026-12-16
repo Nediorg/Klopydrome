@@ -208,8 +208,11 @@ extension AppState {
         guard !serverConfig.url.isEmpty else { return false }
         if serverConfig.effectiveForceOfflineMode { return false }
 
-        guard let password = passwordForLoginPrefill() else {
-            await enterDegradedMode(reason: .authRequired("Password required.".localized))
+        guard let credentials = savedCredentials() else {
+            let message = serverConfig.authMode == .sso
+                ? "Session expired. Sign in again.".localized
+                : "Password required.".localized
+            await enterDegradedMode(reason: .authRequired(message))
             return false
         }
 
@@ -224,9 +227,7 @@ extension AppState {
         do {
             try await self.connect(
                 url: self.serverConfig.url,
-                username: self.serverConfig.username,
-                password: password,
-                authMode: self.serverConfig.authMode,
+                credentials: credentials,
                 allowInsecureHTTP: resolvedAllowInsecureHTTP,
                 profileName: activeProfile?.name,
                 profileID: activeProfileID,
@@ -323,19 +324,15 @@ extension AppState {
     }
 
     private func canReachCurrentServer() async -> Bool {
-        guard let password = passwordForLoginPrefill(),
-              let base = try? normalizedServerURL(
-                from: serverConfig.url,
+        guard let credentials = savedCredentials(),
+              let config = try? makeSubsonicConfig(
+                url: serverConfig.url,
+                credentials: credentials,
                 allowInsecureHTTP: resolvedAllowInsecureHTTP
               ) else {
             return false
         }
-        let probe = SubsonicClient(config: SubsonicConfig(
-            baseURL: base,
-            username: serverConfig.username,
-            password: password,
-            authMode: serverConfig.authMode
-        ))
+        let probe = SubsonicClient(config: config)
         return (try? await probe.pingProbe(timeout: 5)) != nil
     }
 }

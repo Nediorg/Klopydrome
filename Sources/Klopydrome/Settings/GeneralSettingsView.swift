@@ -257,8 +257,18 @@ private struct ProfileRow: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(profile.name)
-                    .fontWeight(.medium)
+                HStack(spacing: 6) {
+                    Text(profile.name)
+                        .fontWeight(.medium)
+                    if profile.authMode == .sso {
+                        Text("SSO".localized)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(.quaternary, in: Capsule())
+                    }
+                }
 
                 Text("\(profile.username) @ \(profile.url)")
                     .font(.callout)

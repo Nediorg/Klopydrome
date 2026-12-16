@@ -191,12 +191,14 @@ final class MPVPlaybackEngine {
         url: URL,
         streamRecordURL: URL? = nil,
         replayGain: SubsonicReplayGain? = nil,
+        httpCookieHeader: String? = nil,
         autoPlay: Bool = false
     ) async throws {
         isPlaying = autoPlay
         try ensureMpv()
         currentTrackReplayGain = replayGain
         configureStreamRecord(streamRecordURL)
+        applyHTTPHeaderFields(url.isFileURL ? nil : httpCookieHeader)
         activeEntryID = nil
         appendedEntryID = nil
         finishedHeadEntryID = nil
@@ -371,6 +373,40 @@ extension MPVPlaybackEngine {
         let control = PlaybackVolume.mpvControl(forOutputGain: volume)
         var scaled = Double(control) * 100
         mpv_set_property(mpv, "volume", MPV_FORMAT_DOUBLE, &scaled)
+    }
+
+    func applyHTTPHeaderFields(_ cookieHeader: String?) {
+        guard let mpv else { return }
+        guard let cookieHeader, !cookieHeader.isEmpty else {
+            var emptyList = mpv_node_list()
+            emptyList.num = 0
+            emptyList.values = nil
+            emptyList.keys = nil
+            withUnsafeMutablePointer(to: &emptyList) { listPtr in
+                var node = mpv_node()
+                node.format = MPV_FORMAT_NODE_ARRAY
+                node.u.list = listPtr
+                _ = mpv_set_property(mpv, "http-header-fields", MPV_FORMAT_NODE, &node)
+            }
+            return
+        }
+        guard let headerCStr = strdup("Cookie: \(cookieHeader)") else { return }
+        defer { free(headerCStr) }
+        var element = mpv_node()
+        element.format = MPV_FORMAT_STRING
+        element.u.string = headerCStr
+        withUnsafeMutablePointer(to: &element) { elementPtr in
+            var nodeList = mpv_node_list()
+            nodeList.num = 1
+            nodeList.values = elementPtr
+            nodeList.keys = nil
+            withUnsafeMutablePointer(to: &nodeList) { listPtr in
+                var rootNode = mpv_node()
+                rootNode.format = MPV_FORMAT_NODE_ARRAY
+                rootNode.u.list = listPtr
+                _ = mpv_set_property(mpv, "http-header-fields", MPV_FORMAT_NODE, &rootNode)
+            }
+        }
     }
 
     func applyAudioOutputDevice() {

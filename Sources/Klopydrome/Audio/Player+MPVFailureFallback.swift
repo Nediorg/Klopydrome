@@ -29,6 +29,11 @@ extension Player {
             onTrackEnded?()
             return
         }
+        if mpvFallbackError != "ao_init_failed",
+           let sourceURL = currentSourceURL,
+           !sourceURL.isFileURL {
+            onRemoteStreamError?(sourceURL)
+        }
         if recoverRemoteStreamIfPossible(at: currentTime) {
             return
         }

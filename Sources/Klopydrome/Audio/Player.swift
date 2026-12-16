@@ -98,6 +98,8 @@ final class Player {
     @ObservationIgnored var onNextTrackPreloadRequest: ((SubsonicSong) -> URL?)?
     @ObservationIgnored var onStreamRecordFinished: ((MPVPlaybackEngine.StreamRecordCompletion) -> Void)?
     @ObservationIgnored var onLocalFilePlaybackFailed: ((SubsonicSong) -> Void)?
+    @ObservationIgnored var cookieHeaderProvider: ((URL) -> String?)?
+    @ObservationIgnored var onRemoteStreamError: ((URL) -> Void)?
 
     @ObservationIgnored nonisolated(unsafe) var avPlayer: AVPlayer?
     enum EngineKind { case avPlayer, mpv }

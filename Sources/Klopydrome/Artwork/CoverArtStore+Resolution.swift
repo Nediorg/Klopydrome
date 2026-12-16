@@ -115,44 +115,91 @@ extension CoverArtStore {
         coverLogger.debug("gate acquire url=\(url.absoluteString, privacy: .private)")
         let outcome = await gate.execute { [weak self] () -> FetchOutcome in
             guard let self, !Task.isCancelled else { return .transient }
-            if activeClient?.isCircuitOpen?() == true { return .transient }
-            coverLogger.debug("gate acquired url=\(url.absoluteString, privacy: .private)")
-            do {
-                let (data, response) = try await self.session.data(from: url)
-                let http = response as? HTTPURLResponse
-                guard http?.statusCode == 200 else {
-                    let code = http?.statusCode ?? -1
-                    coverLogger.debug("fetch http \(code) url=\(url.absoluteString, privacy: .private)")
-                    self.reportCoverHTTPFailure(statusCode: code, client: activeClient)
-                    return code == 404 ? .dead : .transient
-                }
-                guard let image = self.decodeImage(from: data, requestedSize: requestedSize) else {
-                    if TransportErrorClassifier.isProxyErrorHTML(
-                        data,
-                        contentType: http?.value(forHTTPHeaderField: "Content-Type")
-                    ) {
-                        activeClient?.onHealthEvent?(.failure(.serverError(502), message: nil))
-                        return .transient
-                    }
-                    coverLogger.debug(
-                        "fetch bad data url=\(url.absoluteString, privacy: .private) bytes=\(data.count)"
-                    )
-                    return .dead
-                }
-                if let cacheKey, let activeCache {
-                    _ = try? await activeCache.write(data: data, to: .covers, key: cacheKey)
-                }
-                coverLogger.debug(
-                    "fetch ok url=\(url.absoluteString, privacy: .private) bytes=\(data.count)"
-                )
-                return .image(image)
-            } catch {
-                coverLogger.error("fetch error url=\(url.absoluteString, privacy: .private) \(error.localizedDescription, privacy: .private)")
-                self.reportCoverTransportFailure(error, client: activeClient)
-                return Self.classifyFetchError(error)
-            }
+            return await self.performAuthorizedCoverFetch(
+                url: url,
+                cacheKey: cacheKey,
+                requestedSize: requestedSize,
+                activeClient: activeClient,
+                activeCache: activeCache
+            )
         }
         return outcome ?? .transient
+    }
+
+    private func performAuthorizedCoverFetch(
+        url: URL,
+        cacheKey: String?,
+        requestedSize: Int?,
+        activeClient: SubsonicClient?,
+        activeCache: CacheManager?
+    ) async -> FetchOutcome {
+        if activeClient?.isCircuitOpen?() == true { return .transient }
+        coverLogger.debug("gate acquired url=\(url.absoluteString, privacy: .private)")
+        do {
+            var request = URLRequest(url: url)
+            if let cookieHeader = activeClient?.cookieHeader(for: url), !cookieHeader.isEmpty {
+                request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+            }
+            let (data, response) = try await self.session.data(for: request)
+            let http = response as? HTTPURLResponse
+            if let http { activeClient?.cookieJar?.captureCookies(from: http) }
+            return await self.processCoverFetchResponse(
+                data: data,
+                http: http,
+                requestContext: (url: url, cacheKey: cacheKey, requestedSize: requestedSize),
+                activeClient: activeClient,
+                activeCache: activeCache
+            )
+        } catch {
+            coverLogger.error("fetch error url=\(url.absoluteString, privacy: .private) \(error.localizedDescription, privacy: .private)")
+            self.reportCoverTransportFailure(error, client: activeClient)
+            return Self.classifyFetchError(error)
+        }
+    }
+
+    private func processCoverFetchResponse(
+        data: Data,
+        http: HTTPURLResponse?,
+        requestContext: (url: URL, cacheKey: String?, requestedSize: Int?),
+        activeClient: SubsonicClient?,
+        activeCache: CacheManager?
+    ) async -> FetchOutcome {
+        let url = requestContext.url
+        let cacheKey = requestContext.cacheKey
+        let requestedSize = requestContext.requestedSize
+        let expectedHost = activeClient?.config.baseURL.host?.lowercased()
+        let isSSOServer = url.host?.lowercased() == expectedHost && activeClient?.config.authMode == .sso
+        if isSSOServer, let responseHost = http?.url?.host?.lowercased(), responseHost != expectedHost {
+            activeClient?.onHealthEvent?(.failure(.authFailure, message: SubsonicError.authRequired.localizedDescription))
+            return .transient
+        }
+        guard http?.statusCode == 200 else {
+            let code = http?.statusCode ?? -1
+            coverLogger.debug("fetch http \(code) url=\(url.absoluteString, privacy: .private)")
+            if isSSOServer, code == 401 || code == 403 {
+                activeClient?.onHealthEvent?(.failure(.authFailure, message: SubsonicError.authRequired.localizedDescription))
+                return .transient
+            }
+            self.reportCoverHTTPFailure(statusCode: code, client: activeClient)
+            return code == 404 ? .dead : .transient
+        }
+        guard let image = self.decodeImage(from: data, requestedSize: requestedSize) else {
+            if TransportErrorClassifier.isProxyErrorHTML(data, contentType: http?.value(forHTTPHeaderField: "Content-Type")) {
+                if isSSOServer {
+                    activeClient?.onHealthEvent?(.failure(.authFailure, message: SubsonicError.authRequired.localizedDescription))
+                } else {
+                    activeClient?.onHealthEvent?(.failure(.serverError(502), message: nil))
+                }
+                return .transient
+            }
+            coverLogger.debug("fetch bad data url=\(url.absoluteString, privacy: .private) bytes=\(data.count)")
+            return .dead
+        }
+        if let cacheKey, let activeCache {
+            _ = try? await activeCache.write(data: data, to: .covers, key: cacheKey)
+        }
+        coverLogger.debug("fetch ok url=\(url.absoluteString, privacy: .private) bytes=\(data.count)")
+        return .image(image)
     }
 
     private func reportCoverHTTPFailure(statusCode: Int, client: SubsonicClient?) {

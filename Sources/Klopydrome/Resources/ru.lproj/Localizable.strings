@@ -451,6 +451,7 @@
 "Off" = "Выкл";
 "Offline" = "Офлайн";
 "Offline Mode" = "Офлайн-режим";
+"OK" = "ОК";
 "Oldest Added First" = "Сначала давно добавленные";
 "Oldest first" = "Сначала старые";
 "On" = "Включить";
@@ -684,4 +685,10 @@
 "Year" = "Год";
 "yes" = "да";
 "You can skip existing songs or add copies." = "Вы можете пропустить существующие песни или добавить копии.";
+"Clear Site Data" = "Очистить данные сайта";
+"Reload" = "Обновить";
+"Session expired. Sign in again." = "Сессия истекла. Войдите снова.";
+"Sign in with SSO…" = "Войти через SSO…";
+"SSO" = "SSO";
+"SSO Sign-In" = "Вход через SSO";
 "Z-A First" = "Сначала Я-А";

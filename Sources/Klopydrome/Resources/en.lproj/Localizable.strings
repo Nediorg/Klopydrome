@@ -451,6 +451,7 @@
 "Off" = "Off";
 "Offline" = "Offline";
 "Offline Mode" = "Offline Mode";
+"OK" = "OK";
 "Oldest Added First" = "Oldest Added First";
 "Oldest first" = "Oldest first";
 "On" = "On";
@@ -684,4 +685,10 @@
 "Year" = "Year";
 "yes" = "yes";
 "You can skip existing songs or add copies." = "You can skip existing songs or add copies.";
+"Clear Site Data" = "Clear Site Data";
+"Reload" = "Reload";
+"Session expired. Sign in again." = "Session expired. Sign in again.";
+"Sign in with SSO…" = "Sign in with SSO…";
+"SSO" = "SSO";
+"SSO Sign-In" = "SSO Sign-In";
 "Z-A First" = "Z-A First";

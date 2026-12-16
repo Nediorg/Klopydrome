@@ -59,6 +59,8 @@ final class CoverArtStore: @unchecked Sendable {
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
         config.waitsForConnectivity = false
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         return URLSession(configuration: config)
     }()
 

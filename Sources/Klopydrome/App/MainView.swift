@@ -63,6 +63,21 @@ struct MainView: View {
         .sheet(isPresented: $app.isAddingServer) {
             ServerConnectionSheet()
         }
+        .sheet(item: $app.ssoReauthTarget) { target in
+            SSOWebAuthSheet(
+                serverURL: target.url,
+                profileID: target.profileID
+            ) { credentials in
+                try await app.connectWithSSO(
+                    url: target.url.absoluteString,
+                    credentials: credentials,
+                    allowInsecureHTTP: target.allowInsecureHTTP,
+                    profileName: target.profileName,
+                    profileID: target.profileID,
+                    mutationFlushPolicy: .prompt(.offlineDisabled)
+                )
+            }
+        }
         .sheet(item: $app.inspectingSong) { song in
             SongInfoSheet(
                 song: song,

@@ -20,6 +20,7 @@ final class AppState {
     var activeProfileID: UUID?
     var isSwitchingServer = false
     var isAddingServer = false
+    var ssoReauthTarget: SSOReauthTarget?
     var sessionGeneration = 0
 
     var activeProfile: ServerProfile? {

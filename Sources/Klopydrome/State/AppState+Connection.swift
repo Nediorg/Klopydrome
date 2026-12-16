@@ -21,7 +21,6 @@ extension AppState {
 
         let startupEpoch = activeSessionEpoch
         let startupURL = serverConfig.url
-        let startupUsername = serverConfig.username
         let startupAuthMode = serverConfig.authMode
         let startupProfileID = activeProfileID
 
@@ -32,8 +31,11 @@ extension AppState {
               activeProfileID == startupProfileID,
               !serverConfig.effectiveForceOfflineMode else { return }
 
-        guard let password = passwordForLoginPrefill() else {
-            await enterDegradedMode(reason: .authRequired("Password required.".localized))
+        guard let credentials = savedCredentials() else {
+            let message = startupAuthMode == .sso
+                ? "Session expired. Sign in again.".localized
+                : "Password required.".localized
+            await enterDegradedMode(reason: .authRequired(message))
             return
         }
 
@@ -49,9 +51,7 @@ extension AppState {
 
         let context = StartupConnectContext(
             url: startupURL,
-            username: startupUsername,
-            initialPassword: password,
-            authMode: startupAuthMode,
+            initialCredentials: credentials,
             profileName: activeProfile?.name,
             profileID: startupProfileID,
             startupEpoch: startupEpoch
@@ -61,9 +61,7 @@ extension AppState {
 
     private struct StartupConnectContext {
         let url: String
-        let username: String
-        let initialPassword: String
-        let authMode: AuthMode
+        let initialCredentials: SavedServerCredentials
         let profileName: String?
         let profileID: UUID?
         let startupEpoch: UUID
@@ -77,14 +75,12 @@ extension AppState {
                   serverConfig.url == ctx.url,
                   activeProfileID == ctx.profileID,
                   !serverConfig.effectiveForceOfflineMode else { return }
-            let attemptPassword = passwordForLoginPrefill() ?? ctx.initialPassword
+            let attemptCredentials = savedCredentials() ?? ctx.initialCredentials
             updateConnectionState(.connecting(attempt: attempt))
             do {
                 try await self.connect(
                     url: ctx.url,
-                    username: ctx.username,
-                    password: attemptPassword,
-                    authMode: ctx.authMode,
+                    credentials: attemptCredentials,
                     allowInsecureHTTP: allowHTTP,
                     profileName: ctx.profileName,
                     profileID: ctx.profileID,
@@ -128,6 +124,26 @@ extension AppState {
         profileID: UUID? = nil,
         mutationFlushPolicy: MutationFlushPolicy = .none
     ) async throws {
+        let base = try normalize(url: url, allowInsecureHTTP: allowInsecureHTTP)
+        let config = SubsonicConfig(
+            baseURL: base,
+            username: username,
+            password: password,
+            authMode: authMode
+        )
+        let request = ConnectionAttemptRequest(
+            config: config,
+            rawURL: url,
+            cacheEnabled: cacheEnabled,
+            allowInsecureHTTP: allowInsecureHTTP,
+            profileName: profileName,
+            profileID: profileID,
+            mutationFlushPolicy: mutationFlushPolicy
+        )
+        try await executeConnection(request)
+    }
+
+    func executeConnection(_ request: ConnectionAttemptRequest) async throws {
         let hadActiveSession = client != nil && connectionState.isOnline
         let previousConnectionState = connectionState
         let previousStorageKey = effectiveStorageKey
@@ -135,11 +151,7 @@ extension AppState {
         let wasOffline = connectionState.isOfflineSession
         let probeEpoch = prepareProbeEpoch(hadActiveSession: hadActiveSession, wasOffline: wasOffline)
         do {
-            let base = try normalize(url: url, allowInsecureHTTP: allowInsecureHTTP)
-            let config = SubsonicConfig(
-                baseURL: base, username: username, password: password, authMode: authMode
-            )
-            let probeClient = SubsonicClient(config: config)
+            let probeClient = SubsonicClient(config: request.config)
             try await probeClient.pingProbe(timeout: 6)
             try Task.checkCancellation()
             guard probeEpoch == activeSessionEpoch else { throw CancellationError() }
@@ -149,8 +161,8 @@ extension AppState {
 
             let applyEpoch = prepareEpochForApply(
                 probeEpoch: probeEpoch,
-                config: config,
-                profileID: profileID,
+                config: request.config,
+                profileID: request.profileID,
                 previous: (
                     hadActiveSession: hadActiveSession,
                     wasOffline: wasOffline,
@@ -160,14 +172,7 @@ extension AppState {
             )
             await applySuccessfulConnection(
                 client: probeClient,
-                config: config,
-                rawURL: url,
-                cacheEnabled: cacheEnabled,
-                allowInsecureHTTP: allowInsecureHTTP || base.scheme?.lowercased() == "http",
-                profileName: profileName,
-                profileID: profileID,
-                wasOffline: wasOffline,
-                mutationFlushPolicy: mutationFlushPolicy,
+                request: request,
                 epoch: applyEpoch
             )
         } catch {
@@ -284,50 +289,39 @@ extension AppState {
 
     private func applySuccessfulConnection(
         client: SubsonicClient,
-        config: SubsonicConfig,
-        rawURL: String,
-        cacheEnabled: Bool?,
-        allowInsecureHTTP: Bool = false,
-        profileName: String? = nil,
-        profileID: UUID? = nil,
-        wasOffline: Bool = false,
-        mutationFlushPolicy: MutationFlushPolicy = .none,
+        request: ConnectionAttemptRequest,
         epoch: UUID
     ) async {
         guard epoch == activeSessionEpoch else { return }
         stopReconnectLoop()
         healthTracker.reset()
 
+        let config = request.config
+        let allowHTTP = request.allowInsecureHTTP || config.baseURL.scheme?.lowercased() == "http"
         var updatedConfig = serverConfig
-        updatedConfig.url = rawURL
+        updatedConfig.url = request.rawURL
         updatedConfig.username = config.username
         updatedConfig.authMode = config.authMode
-        updatedConfig.cacheEnabled = cacheEnabled ?? updatedConfig.cacheEnabled
-        updatedConfig.allowInsecureHTTP = allowInsecureHTTP || rawURL.hasPrefix("http://")
+        updatedConfig.cacheEnabled = request.cacheEnabled ?? updatedConfig.cacheEnabled
+        updatedConfig.allowInsecureHTTP = allowHTTP || request.rawURL.hasPrefix("http://")
         updatedConfig.forceOfflineMode = false
 
         let profile = resolveConnectionProfile(
-            rawURL: rawURL,
+            rawURL: request.rawURL,
             config: config,
             allowInsecureHTTP: updatedConfig.allowInsecureHTTP ?? false,
-            profileName: profileName,
-            profileID: profileID
+            profileName: request.profileName,
+            profileID: request.profileID
         )
 
         let newCache = CacheManager(rootURL: CacheManager.root(forServer: profile.storageKey))
-        let newNavidrome = NavidromeAPI(baseURL: config.baseURL, username: config.username, password: config.password)
-        self.client = client
-        self.navidrome = newNavidrome
-        self.cache = newCache
-        attachCacheEvictionHook(to: newCache)
         serverConfig = updatedConfig
-
-        attachHealthHooks(to: client, navidrome: newNavidrome)
+        bindConnectedClients(client: client, config: config, profile: profile, newCache: newCache, epoch: epoch)
         updateConnectionState(.online)
         await setupOfflineRepository(host: profile.storageKey)
         guard epoch == activeSessionEpoch else { return }
 
-        await flushMutationsIfNeeded(policy: mutationFlushPolicy)
+        await flushMutationsIfNeeded(policy: request.mutationFlushPolicy)
         guard epoch == activeSessionEpoch else { return }
 
         configureCoverArt(client: client, cache: newCache)
@@ -335,13 +329,41 @@ extension AppState {
 
         await resetLibraryForConnection(newCache: newCache, epoch: epoch)
         guard epoch == activeSessionEpoch else { return }
-        await setupConnectionSession(
-            client: client,
-            config: config,
-            profile: profile,
-            newCache: newCache,
-            epoch: epoch
+        await setupConnectionSession(client: client, config: config, profile: profile, newCache: newCache, epoch: epoch)
+    }
+
+    private func bindConnectedClients(
+        client: SubsonicClient,
+        config: SubsonicConfig,
+        profile: ServerProfile,
+        newCache: CacheManager,
+        epoch: UUID
+    ) {
+        let newNavidrome = NavidromeAPI(
+            baseURL: config.baseURL,
+            username: config.username,
+            password: config.password,
+            ssoCredentials: config.ssoCredentials,
+            cookieJar: client.cookieJar
         )
+        self.client = client
+        self.navidrome = newNavidrome
+        self.cache = newCache
+        attachCacheEvictionHook(to: newCache)
+        client.setOnSSOCredentialsUpdated { [weak self] updatedCredentials in
+            Task { @MainActor [weak self] in
+                self?.persistUpdatedSSOCredentials(updatedCredentials, profile: profile, epoch: epoch)
+            }
+        }
+        player.cookieHeaderProvider = { [weak client] url in
+            client?.cookieHeader(for: url)
+        }
+        player.onRemoteStreamError = { [weak self] failedURL in
+            Task { @MainActor [weak self] in
+                await self?.probeAuthAfterRemoteStreamFailure(url: failedURL)
+            }
+        }
+        attachHealthHooks(to: client, navidrome: newNavidrome)
     }
 
     private func flushMutationsIfNeeded(policy: MutationFlushPolicy) async {
@@ -372,7 +394,7 @@ extension AppState {
         await applyCacheLimits()
         guard epoch == activeSessionEpoch else { return }
         persist()
-        persistSessionCredentials(profile: profile, password: config.password)
+        persistSessionCredentials(profile: profile, config: config)
         if queuePersistenceEnabled {
             await restoreQueueFromServer()
             guard epoch == activeSessionEpoch else { return }
@@ -388,7 +410,17 @@ extension AppState {
         }
     }
 
-    private func persistSessionCredentials(profile: ServerProfile, password: String) {
+    private func persistSessionCredentials(profile: ServerProfile, config: SubsonicConfig) {
+        if config.authMode == .sso {
+            if let sso = config.ssoCredentials {
+                saveSSOCredentials(sso, profile: profile)
+            }
+            cachedKeychainAccount = nil
+            cachedKeychainPassword = nil
+            didReadKeychainPassword = false
+            return
+        }
+        let password = config.password
         if !didReadKeychainPassword
             || cachedKeychainAccount != profile.keychainAccount
             || cachedKeychainPassword != password {

@@ -36,6 +36,8 @@ struct ServerConnectionSheet: View {
     @State private var isConnecting = false
     @State private var errorMessage: String?
     @State private var connectTask: Task<Void, Never>?
+    @State private var ssoChallenge: SSOSessionChallenge?
+    @State private var didCompleteSSO = false
 
     var onConnect: ((ServerDraft) async throws -> Void)?
 
@@ -69,6 +71,13 @@ struct ServerConnectionSheet: View {
             Divider()
 
             HStack(spacing: 10) {
+                if onConnect == nil {
+                    Button("Sign in with SSO…".localized) {
+                        beginSSO()
+                    }
+                    .disabled(draft.normalizedURL == nil || isConnecting)
+                }
+
                 if isConnecting {
                     ProgressView()
                         .controlSize(.small)
@@ -91,10 +100,53 @@ struct ServerConnectionSheet: View {
             }
             .padding()
         }
-        .frame(width: 420)
+        .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
+        .sheet(item: $ssoChallenge) { challenge in
+            SSOWebAuthSheet(
+                serverURL: challenge.url,
+                profileID: challenge.id,
+                deleteStoreOnCancel: true
+            ) { credentials in
+                try await app.connectWithSSO(
+                    url: challenge.url.absoluteString,
+                    credentials: credentials,
+                    allowInsecureHTTP: challenge.allowInsecureHTTP,
+                    profileName: challenge.profileName,
+                    profileID: challenge.id
+                )
+                didCompleteSSO = true
+            }
+        }
+        .onChange(of: ssoChallenge == nil) { _, isDismissed in
+            guard isDismissed, didCompleteSSO else { return }
+            didCompleteSSO = false
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(120))
+                dismiss()
+            }
+        }
         .onDisappear {
             cancelConnection()
+        }
+    }
+
+    private func beginSSO() {
+        errorMessage = nil
+        do {
+            let trimmedAddress = draft.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+            let allowHTTP = trimmedAddress.lowercased().hasPrefix("http://")
+            let url = try app.normalizedServerURL(from: trimmedAddress, allowInsecureHTTP: allowHTTP)
+            let trimmedName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedName = trimmedName.isEmpty ? (url.host ?? "Server".localized) : trimmedName
+            ssoChallenge = SSOSessionChallenge(
+                id: UUID(),
+                url: url,
+                profileName: resolvedName,
+                allowInsecureHTTP: url.scheme?.lowercased() == "http"
+            )
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -141,4 +193,11 @@ struct ServerConnectionSheet: View {
             }
         }
     }
+}
+
+private struct SSOSessionChallenge: Identifiable {
+    let id: UUID
+    let url: URL
+    let profileName: String
+    let allowInsecureHTTP: Bool
 }

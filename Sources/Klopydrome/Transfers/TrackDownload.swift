@@ -11,10 +11,16 @@ enum TrackDownload {
     static func transfer(
         _ remoteURL: URL,
         to destinationURL: URL,
+        cookieHeader: String? = nil,
         metadata: AudioTagMetadata? = nil
     ) async {
         do {
-            try await transferFile(remoteURL, to: destinationURL, metadata: metadata)
+            try await transferFile(
+                remoteURL,
+                to: destinationURL,
+                cookieHeader: cookieHeader,
+                metadata: metadata
+            )
         } catch {
             let safeError = SubsonicClient.redactCredentials(in: error)
             let log = Logger(subsystem: "app.klopydrome", category: "track-download")
@@ -25,6 +31,7 @@ enum TrackDownload {
     static func transferFile(
         _ remoteURL: URL,
         to destinationURL: URL,
+        cookieHeader: String? = nil,
         metadata: AudioTagMetadata? = nil
     ) async throws {
         let log = Logger(subsystem: "app.klopydrome", category: "track-download")
@@ -50,6 +57,7 @@ enum TrackDownload {
             receivedBytes = try await streamToFile(
                 url: remoteURL,
                 destination: stagedURL,
+                cookieHeader: cookieHeader,
                 minimumExpectedBytes: 1,
                 validateAudioFile: true,
                 isCancelled: { cancelled.withLock { $0 } },
@@ -91,6 +99,7 @@ enum TrackDownload {
     static func streamToFile(
         url: URL,
         destination: URL,
+        cookieHeader: String? = nil,
         minimumExpectedBytes: Int64 = 4096,
         validateAudioFile: Bool = false,
         isCancelled: @escaping @Sendable () -> Bool,
@@ -108,8 +117,14 @@ enum TrackDownload {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 300
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        let task = session.downloadTask(with: url)
+        var request = URLRequest(url: url)
+        if let cookieHeader, !cookieHeader.isEmpty {
+            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
+        let task = session.downloadTask(with: request)
         defer { session.finishTasksAndInvalidate() }
 
         let (received, expected) = try await withTaskCancellationHandler {

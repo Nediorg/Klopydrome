@@ -3,13 +3,16 @@ import Libmpv
 import NavidromeClient
 
 extension MPVPlaybackEngine {
-    func append(url: URL, replayGain: SubsonicReplayGain? = nil) {
+    func append(url: URL, replayGain: SubsonicReplayGain? = nil, httpCookieHeader: String? = nil) {
         hasAppendedTrack = true
         appendedURL = url
         appendedTrackReplayGain = replayGain
         guard mpv != nil else {
             appendedEntryID = nil
             return
+        }
+        if !url.isFileURL {
+            applyHTTPHeaderFields(httpCookieHeader)
         }
         let options = buildLoadfileOptions(streamRecordURL: nil, replayGain: replayGain)
         appendedEntryID = mpvCommandEntryID(["loadfile", url.absoluteString, "append", "-1", options])

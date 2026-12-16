@@ -99,7 +99,9 @@ struct OfflineHomeView: View {
             }
         }()
         let description = app.isAuthError
-            ? "Authentication failed. Check your username and password.".localized
+            ? (app.serverConfig.authMode == .sso
+                ? "Session expired. Sign in again.".localized
+                : "Authentication failed. Check your username and password.".localized)
             : "Songs and albums will appear here after you download them while online.".localized
 
         return ContentUnavailableView {
@@ -108,7 +110,7 @@ struct OfflineHomeView: View {
             Text(description)
         } actions: {
             if app.isAuthError {
-                Button("Sign In".localized) { app.isAddingServer = true }
+                Button("Sign In".localized) { app.signInForAuthFailure() }
                     .buttonStyle(.borderedProminent)
             } else if !app.isManualOffline && !app.serverConfig.effectiveForceOfflineMode {
                 Button("Retry".localized) {

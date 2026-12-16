@@ -16,6 +16,7 @@ extension Player {
                     url: url,
                     streamRecordURL: streamRecordURL,
                     replayGain: self.currentSong?.replayGain,
+                    httpCookieHeader: self.cookieHeaderProvider?(url),
                     autoPlay: self.isPlaying
                 )
                 guard self.mpvLoadGeneration == generation else { return }

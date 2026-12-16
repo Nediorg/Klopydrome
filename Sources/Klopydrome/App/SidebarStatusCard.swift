@@ -85,7 +85,7 @@ struct SidebarStatusCard: View {
             if case .offline(let reason, let canReconnect) = state {
                 if reason.isAuthFailure {
                     Button("Sign In".localized) {
-                        app.isAddingServer = true
+                        app.signInForAuthFailure()
                     }
                     .buttonStyle(.borderless)
                     .font(.caption.weight(.medium))

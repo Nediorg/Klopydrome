@@ -108,19 +108,20 @@ extension AppState {
         persistProfiles()
         loadFollowedPlaylists()
 
-        guard let password = passwordForProfile(profile) else {
+        guard let credentials = savedCredentials(for: profile) else {
             applyProfileToConfig(profile)
             persist()
-            await enterDegradedMode(reason: .authRequired("Password required.".localized))
+            let message = profile.authMode == .sso
+                ? "Session expired. Sign in again.".localized
+                : "Password required.".localized
+            await enterDegradedMode(reason: .authRequired(message))
             return
         }
 
         do {
             try await self.connect(
                 url: profile.url,
-                username: profile.username,
-                password: password,
-                authMode: profile.authMode,
+                credentials: credentials,
                 allowInsecureHTTP: profile.allowInsecureHTTP,
                 profileName: profile.name,
                 profileID: profile.id,
@@ -167,6 +168,8 @@ extension AppState {
         player.clearHistory()
         player.setQueue([])
         player.isCaching = false
+        player.cookieHeaderProvider = nil
+        player.onRemoteStreamError = nil
     }
 
     private func resetSessionStores() {
@@ -219,7 +222,11 @@ extension AppState {
     func deleteProfile(_ profile: ServerProfile) {
         let wasActive = activeProfileID == profile.id
         KeychainStore.delete(account: profile.keychainAccount)
+        KeychainStore.delete(account: profile.ssoKeychainAccount)
         serverProfiles.removeAll { $0.id == profile.id }
+        Task { @MainActor in
+            await SSOWebDataStoreManager.removeStore(for: profile.id)
+        }
         let usernameStillUsed = serverProfiles.contains { $0.username == profile.username }
         if !usernameStillUsed {
             KeychainStore.delete(account: profile.username)
@@ -262,6 +269,37 @@ extension AppState {
             return pw
         }
         return nil
+    }
+
+    func ssoCredentials(for profile: ServerProfile? = nil) -> SSOSessionCredentials? {
+        let account: String
+        if let target = profile ?? activeProfile {
+            account = target.ssoKeychainAccount
+        } else if !serverConfig.url.isEmpty, !serverConfig.username.isEmpty {
+            account = "sso:\(ServerProfile.makeStorageKey(url: serverConfig.url, username: serverConfig.username))"
+        } else {
+            return nil
+        }
+        guard let raw = KeychainStore.password(account: account),
+              let data = raw.data(using: .utf8) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(SSOSessionCredentials.self, from: data)
+    }
+
+    func savedCredentials(for profile: ServerProfile? = nil) -> SavedServerCredentials? {
+        let target = profile ?? activeProfile
+        let mode = target?.authMode ?? serverConfig.authMode
+        if mode == .sso {
+            guard let credentials = ssoCredentials(for: target) else { return nil }
+            return .sso(credentials)
+        }
+        guard let password = passwordForLoginPrefill(for: target) else { return nil }
+        return .password(
+            username: target?.username ?? serverConfig.username,
+            password: password,
+            authMode: mode
+        )
     }
 
     func passwordForLoginPrefill(for profile: ServerProfile? = nil) -> String? {

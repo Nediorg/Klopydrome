@@ -71,7 +71,16 @@ extension Player {
         lastError = nil
         hasReportedFailure = false
         let player = ensureAVPlayer()
-        let item = AVPlayerItem(url: url)
+        let item: AVPlayerItem
+        if !url.isFileURL, let cookieHeader = cookieHeaderProvider?(url), !cookieHeader.isEmpty {
+            let asset = AVURLAsset(
+                url: url,
+                options: ["AVURLAssetHTTPHeaderFieldsKey": ["Cookie": cookieHeader]]
+            )
+            item = AVPlayerItem(asset: asset)
+        } else {
+            item = AVPlayerItem(url: url)
+        }
         observeItemStatus(item)
         player.replaceCurrentItem(with: item)
         updateNowPlayingInfo()
@@ -138,6 +147,9 @@ extension Player {
     }
 
     func handleFailure(_ error: Error?) {
+        if let sourceURL = currentSourceURL, !sourceURL.isFileURL {
+            onRemoteStreamError?(sourceURL)
+        }
         reportFailure(Self.formatAVPlayerError(error))
     }
 

@@ -88,9 +88,15 @@ final class FileDownloadDelegate: NSObject, URLSessionDownloadDelegate, @uncheck
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            state.withLock { $0.moveError = SubsonicError.http(status: http.statusCode) }
-            return
+        if let http = downloadTask.response as? HTTPURLResponse {
+            if !(200..<300).contains(http.statusCode) {
+                state.withLock { $0.moveError = SubsonicError.http(status: http.statusCode) }
+                return
+            }
+            if http.mimeType?.lowercased().contains("html") == true {
+                state.withLock { $0.moveError = SubsonicError.authRequired }
+                return
+            }
         }
         do {
             let fm = FileManager.default

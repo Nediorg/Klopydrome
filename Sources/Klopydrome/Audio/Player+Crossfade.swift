@@ -222,7 +222,12 @@ extension Player {
                   self.crossfadePreloadGeneration == generation,
                   let engine else { return }
             do {
-                try await engine.load(url: url, streamRecordURL: nil, replayGain: song.replayGain)
+                try await engine.load(
+                    url: url,
+                    streamRecordURL: nil,
+                    replayGain: song.replayGain,
+                    httpCookieHeader: self.cookieHeaderProvider?(url)
+                )
             } catch {
                 guard !Task.isCancelled, self.crossfadeEngine === engine else { return }
                 self.crossfadeFailedSongID = song.id

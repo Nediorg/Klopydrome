@@ -16,6 +16,10 @@ struct ServerProfile: Codable, Equatable, Identifiable, Hashable, Sendable {
         "profile:\(storageKey)"
     }
 
+    var ssoKeychainAccount: String {
+        "sso:\(storageKey)"
+    }
+
     init(
         id: UUID = UUID(),
         name: String,
