@@ -7,7 +7,7 @@ import SwiftUI
 final class MiniPlayerVariableBlurCache: @unchecked Sendable {
     static let shared = MiniPlayerVariableBlurCache()
 
-    private let context = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
+    private let context = CIContext(options: [.cacheIntermediates: false])
     private let cache = NSCache<NSString, NSImage>()
     private let lock = NSLock()
 
